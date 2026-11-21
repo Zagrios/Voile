@@ -29,6 +29,7 @@ Voile has two engines, and one release carries both.
 | **Wine** | [voile-wine](https://github.com/Zagrios/voile-wine) built for macOS x86_64, under Rosetta | voile-wine built for Linux x86-64, run by [voile-lkd](https://github.com/Zagrios/voile-lkd) in native arm64 processes, with no virtual machine; its i386 PE modules run 32-bit programs through new WoW64, on the same x86-64 unix side |
 | **Direct3D** | Apple's D3DMetal (11, 12) for 64-bit games, or DXMT (10, 11), which also renders 32-bit games | [Neptune](https://github.com/Zagrios/neptune), rendering with DXMT (11) or D3DMetal (11, 12), for 64-bit games only: its DLLs are 64-bit, so 32-bit programs have no Direct3D yet |
 | **Steam** | Proton's `lsteamclient` and `steam.exe`, with Valve's `steamclient` libraries | The same, with Valve's Linux `steamclient.so` |
+| **Xbox** | voile-wine's `xgameruntime.dll`, the runtime Xbox PC games reach Xbox through | The same |
 | **Built by** | `scripts/build.sh` | `scripts/build-linux.sh` |
 
 The macOS engine also ships FreeType and GnuTLS, which backs Windows HTTPS, built for x86_64 beside Wine's unix libraries, and Wine Mono for .NET games. It ships GStreamer too, with the plugins CrossOver ships, so games play their videos and sounds through Media Foundation, DirectShow and WMReader: macOS decodes them with VideoToolbox (H.264, HEVC, MPEG-2) and AudioToolbox (AAC, MP3). Like CrossOver, it has no FFmpeg, so WMV and WMA do not play. Both engines share `obelisk-input`, voile-lkd's gamepad service, which voile-wine's `winebus.sys` reads.
@@ -122,6 +123,8 @@ Each Windows installation gets its own prefix in Obelisk's `<library>/Prefixes`,
 
 The game starts behind Proton's `steam.exe`, and lsteamclient connects it to Obelisk's Steam host. The prefix's user folders stay inside it instead of linking to the Mac home, and Steam Auto-Cloud maps its Windows roots, such as `%WinAppDataLocalLow%`, into the prefix's `crossover` profile. Files a game writes through the SDK's RemoteStorage never enter the prefix: lsteamclient hands them to the macOS Steam engine, whose storage Obelisk syncs as for a macOS game.
 
+**Xbox PC games** load `xgameruntime.dll`, which Windows gets from Gaming Services. voile-wine builds its own from [xodus-gaming/xgameruntime](https://github.com/xodus-gaming/xgameruntime). It signs the player in to Xbox with the Microsoft account tickets it asks of Obelisk's Game session, over the Unix socket `WINE_OBELISK_XBOX_SOCKET` names, in [xodus-service](https://github.com/xodus-gaming/xodus)'s protocol; without that variable it looks for xodus-service itself. An Xbox package keeps its programs sealed on disk: once the store granted the licence, Obelisk writes their plaintext into a folder that lasts as long as the Game session, and Wine opens it wherever a program names a sealed file of the installation (`WINE_OBELISK_SEALED` names the installation, `WINE_OBELISK_UNSEALED` that folder). A game's save files stay in its prefix, under `%LOCALAPPDATA%\XGameSaveFiles`: syncing them with Xbox is not supported yet, and most of the runtime's other services still answer that they are not implemented.
+
 ## Releases
 
 A release is a tag `v<CrossOver version>-<revision>`, such as `v26.3.0-1`. The revision counts the releases built on one CrossOver version.
@@ -213,6 +216,7 @@ DLSS runs on MetalFX through D3DMetal's `nvngx-on-metalfx`, which the package al
 - `tests/d3d12-features.c` prints what a Direct3D 12 game learns before it picks its features: the adapter and its vendor and device ids, the ray tracing tier, and whether DLSS answers through `nvngx.dll`, found as NVIDIA's loader finds it.
 - `tests/mf-video-smoke.c` plays a movie through Media Foundation's source reader, as games do, and prints the formats it found and what it decoded. Given the colour of the movie's first frame, it also checks the pixels.
 - `tests/mf-h264-decoder.c` decodes an H.264 byte stream through Media Foundation's H.264 decoder transform, as engines that read the movie file themselves do. Given the luma of the first frame's centre, it also checks the pixels. On macOS the decoder offers no NV12, which CrossOver's Wine leaves out there.
+- voile-wine keeps the tests of its own additions in its `voile/tests`. Its `run.sh` runs those that need no Wine: the wire of the Xbox runtime's host service against a host the test plays, and which file stands for a sealed one. Given `WINE`, it also runs the Xbox runtime's task queues and asynchronous calls as a title uses them, and a game whose program and library are sealed.
 - `tests/wow64-force-exec.c` is a 32-bit program that forces exec permission, as Wine's loader does for a module without NX_COMPAT, then makes a few syscalls and exits 0. A runtime that loses the syscall dispatcher page at that point dies with "stack overflow" instead.
 
 ## License
