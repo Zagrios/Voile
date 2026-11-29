@@ -1,0 +1,1674 @@
+Serve Steam Input from XInput when the launch sets OBELISK_STEAM_INPUT=1.
+Obelisk's Steam host runs Valve's client without its controller service, so
+a game that reads controllers only through ISteamInput, such as ELDEN RING
+NIGHTREIGN, finds none. SteamInput005 to 007 then report XInput's gamepads as
+Xbox controllers, with actions from the game's own action manifest and Xbox
+layout.
+
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -6,6 +6,7 @@
+ 
+ SOURCES = \
+ 	steam_input_manual.c \
++	steam_input_obelisk.c \
+ 	steam_networking_manual.c \
+ 	steam_matchmaking_manual.c \
+ 	steamclient_generated.c \
+--- a/steamclient_private.h
++++ b/steamclient_private.h
+@@ -42,6 +42,7 @@
+ void *alloc_mem_for_iface(size_t size, const char *iface_version);
+ void *alloc_vtable(void *vtable, unsigned int method_count, const char *iface_version);
+ void *get_unix_buffer( struct u_buffer buf );
++vtable_ptr *obelisk_steam_input_vtable( vtable_ptr *vtable, unsigned int count, unsigned int version );
+ 
+ void init_rtti( char *base );
+ 
+--- a/winISteamInput.c
++++ b/winISteamInput.c
+@@ -1672,7 +1672,7 @@
+ {
+     struct w_iface *r = alloc_mem_for_iface(sizeof(struct w_iface), "SteamInput005");
+     TRACE("-> %p\n", r);
+-    r->vtable = alloc_vtable(&winISteamInput_SteamInput005_vtable, 47, "SteamInput005");
++    r->vtable = obelisk_steam_input_vtable(alloc_vtable(&winISteamInput_SteamInput005_vtable, 47, "SteamInput005"), 47, 5);
+     r->u_iface = u_iface;
+     return r;
+ }
+@@ -2344,7 +2344,7 @@
+ {
+     struct w_iface *r = alloc_mem_for_iface(sizeof(struct w_iface), "SteamInput006");
+     TRACE("-> %p\n", r);
+-    r->vtable = alloc_vtable(&winISteamInput_SteamInput006_vtable, 48, "SteamInput006");
++    r->vtable = obelisk_steam_input_vtable(alloc_vtable(&winISteamInput_SteamInput006_vtable, 48, "SteamInput006"), 48, 6);
+     r->u_iface = u_iface;
+     return r;
+ }
+@@ -3016,7 +3016,7 @@
+ {
+     struct w_iface *r = alloc_mem_for_iface(sizeof(struct w_iface), "SteamInput007");
+     TRACE("-> %p\n", r);
+-    r->vtable = alloc_vtable(&winISteamInput_SteamInput007_vtable, 48, "SteamInput007");
++    r->vtable = obelisk_steam_input_vtable(alloc_vtable(&winISteamInput_SteamInput007_vtable, 48, "SteamInput007"), 48, 7);
+     r->u_iface = u_iface;
+     return r;
+ }
+--- /dev/null
++++ b/steam_input_obelisk.c
+@@ -0,0 +1,1615 @@
++/*
++ * Steam Input for games that read controllers only through ISteamInput.
++ *
++ * Obelisk's Steam host runs Valve's client without its controller service, so
++ * ISteamInput finds no controller there. With OBELISK_STEAM_INPUT=1, the
++ * interfaces SteamInput005 to 007 serve the gamepads XInput sees instead, as
++ * Xbox controllers. Their actions follow the action manifest the game ships
++ * and its layout for Xbox controllers: each group a preset activates maps its
++ * inputs' Full_Press bindings to digital actions, and its stick or trigger to
++ * the analog action it names. Glyphs and origin names still come from Valve's
++ * client.
++ */
++
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++#include <wchar.h>
++
++#include "steamclient_private.h"
++
++#include "winnls.h"
++#include "xinput.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(steaminput);
++
++#define MAX_SETS 64
++#define MAX_DIGITAL 256 /* STEAM_INPUT_MAX_DIGITAL_ACTIONS */
++#define MAX_ANALOG 64
++#define MAX_LAYERS 16 /* STEAM_INPUT_MAX_ACTIVE_LAYERS */
++#define MAX_ORIGINS 8 /* STEAM_INPUT_MAX_ORIGINS */
++#define MAX_CONTROLLERS 16 /* STEAM_INPUT_MAX_COUNT */
++#define SLOTS 4 /* XUSER_MAX_COUNT */
++#define ALL_CONTROLLERS (~(uint64_t)0)
++#define HANDLE_BASE 0x4f424c4b00000001ull
++
++/* The values of isteaminput.h. */
++#define INPUT_TYPE_UNKNOWN 0
++#define INPUT_TYPE_XBOXONE 3
++#define SOURCE_MODE_ABSOLUTE_MOUSE 4
++#define SOURCE_MODE_RELATIVE_MOUSE 5
++#define SOURCE_MODE_JOYSTICK_MOVE 6
++#define SOURCE_MODE_JOYSTICK_MOUSE 7
++#define SOURCE_MODE_JOYSTICK_CAMERA 8
++#define SOURCE_MODE_TRIGGER 10
++#define EVENT_DIGITAL 0
++#define EVENT_ANALOG 1
++#define ORIGIN_NONE 0
++#define ORIGIN_XBOXONE_A 114 /* k_EInputActionOrigin_XBoxOne_A, then EXboxOrigin's order */
++#define XBOX_ORIGIN_COUNT 28
++#define ORIGIN_XBOXONE_DPAD_MOVE 142
++
++/* Below this share of a stick's travel, it reads as centred. */
++#define STICK_DEADZONE 0.08f
++/* A stick pushed past this share of its travel presses its direction. */
++#define STICK_PRESS 0.5f
++/* A trigger pulled past this share of its travel clicks. */
++#define TRIGGER_CLICK 0.9f
++
++/* What one Xbox controller holds, in Steam's names for its parts. */
++enum source
++{
++    SOURCE_BUTTONS,       /* button_diamond */
++    SOURCE_DPAD,          /* dpad */
++    SOURCE_LEFT_STICK,    /* joystick */
++    SOURCE_RIGHT_STICK,   /* right_joystick */
++    SOURCE_LEFT_TRIGGER,  /* left_trigger */
++    SOURCE_RIGHT_TRIGGER, /* right_trigger */
++    SOURCE_SWITCHES,      /* switch */
++    SOURCE_COUNT
++};
++
++/* Its digital inputs, in EXboxOrigin's order where it names them. */
++enum button
++{
++    BUTTON_A, BUTTON_B, BUTTON_X, BUTTON_Y,
++    BUTTON_LEFT_BUMPER, BUTTON_RIGHT_BUMPER, BUTTON_MENU, BUTTON_VIEW,
++    BUTTON_LEFT_TRIGGER_PULL, BUTTON_LEFT_TRIGGER_CLICK,
++    BUTTON_RIGHT_TRIGGER_PULL, BUTTON_RIGHT_TRIGGER_CLICK,
++    BUTTON_LEFT_STICK_MOVE, BUTTON_LEFT_STICK_CLICK,
++    BUTTON_LEFT_STICK_NORTH, BUTTON_LEFT_STICK_SOUTH, BUTTON_LEFT_STICK_WEST, BUTTON_LEFT_STICK_EAST,
++    BUTTON_RIGHT_STICK_MOVE, BUTTON_RIGHT_STICK_CLICK,
++    BUTTON_RIGHT_STICK_NORTH, BUTTON_RIGHT_STICK_SOUTH, BUTTON_RIGHT_STICK_WEST, BUTTON_RIGHT_STICK_EAST,
++    BUTTON_DPAD_NORTH, BUTTON_DPAD_SOUTH, BUTTON_DPAD_WEST, BUTTON_DPAD_EAST,
++    BUTTON_COUNT,
++    BUTTON_NONE = BUTTON_COUNT
++};
++
++/* Its analog inputs. */
++enum axis
++{
++    AXIS_LEFT_STICK,
++    AXIS_RIGHT_STICK,
++    AXIS_LEFT_TRIGGER,
++    AXIS_RIGHT_TRIGGER,
++    AXIS_DPAD,
++    AXIS_COUNT,
++    AXIS_NONE = AXIS_COUNT
++};
++
++static const unsigned int axis_origins[AXIS_COUNT] =
++{
++    ORIGIN_XBOXONE_A + BUTTON_LEFT_STICK_MOVE,
++    ORIGIN_XBOXONE_A + BUTTON_RIGHT_STICK_MOVE,
++    ORIGIN_XBOXONE_A + BUTTON_LEFT_TRIGGER_PULL,
++    ORIGIN_XBOXONE_A + BUTTON_RIGHT_TRIGGER_PULL,
++    ORIGIN_XBOXONE_DPAD_MOVE,
++};
++
++/* A KeyValues file, as Steam writes its manifests and layouts. */
++struct kv
++{
++    char *key;
++    char *value; /* NULL for a section */
++    struct kv *child;
++    struct kv *next;
++};
++
++struct action
++{
++    char *name;
++    unsigned int mode; /* analog actions: EInputSourceMode */
++};
++
++/* A button an action set binds: a digital action, or an analog one at full value. */
++struct button_binding
++{
++    unsigned char button;
++    unsigned char analog;
++    unsigned short action;
++};
++
++struct axis_binding
++{
++    unsigned char axis;
++    unsigned short action;
++};
++
++/* What one action set or layer binds on one source. */
++struct source_bindings
++{
++    BOOL bound;
++    unsigned int button_count, axis_count;
++    struct button_binding *buttons;
++    struct axis_binding *axes;
++};
++
++struct action_set
++{
++    char *name;
++    BOOL layer;
++    unsigned char digital[MAX_DIGITAL]; /* the actions it declares */
++    unsigned char analog[MAX_ANALOG];
++    struct source_bindings sources[SOURCE_COUNT];
++};
++
++struct digital_state
++{
++    BOOL state, active;
++};
++
++struct analog_state
++{
++    float x, y;
++    BOOL active;
++};
++
++struct controller
++{
++    BOOL connected;
++    XINPUT_STATE xinput;
++    BOOL buttons[BUTTON_COUNT];
++    float axes[AXIS_COUNT][2];
++    unsigned int set; /* index + 1, 0 for none */
++    unsigned int layer_count;
++    unsigned int layers[MAX_LAYERS];
++    struct digital_state digital[MAX_DIGITAL], sent_digital[MAX_DIGITAL];
++    struct analog_state analog[MAX_ANALOG], sent_analog[MAX_ANALOG];
++};
++
++static SRWLOCK lock = SRWLOCK_INIT;
++static BOOL loaded, explicit_run_frame, changed;
++static WCHAR manifest_override[MAX_PATH];
++static unsigned int set_count, digital_count, analog_count;
++static struct action_set sets[MAX_SETS];
++static struct action digital_actions[MAX_DIGITAL];
++static struct action analog_actions[MAX_ANALOG];
++static int layout_major, layout_minor;
++static struct controller controllers[SLOTS];
++static unsigned int default_set = 1, default_layer_count, default_layers[MAX_LAYERS];
++static LARGE_INTEGER last_poll, frequency;
++static void (W_CDECL *action_callback)( SteamInputActionEvent_t * );
++
++static DWORD (WINAPI *pXInputGetState)( DWORD, XINPUT_STATE * );
++static DWORD (WINAPI *pXInputSetState)( DWORD, XINPUT_VIBRATION * );
++
++static void *alloc( size_t size )
++{
++    return HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size );
++}
++
++static char *duplicate( const char *text, size_t length )
++{
++    char *copy = alloc( length + 1 );
++    if (copy) memcpy( copy, text, length );
++    return copy;
++}
++
++static BOOL same( const char *a, const char *b )
++{
++    if (!a || !b) return FALSE;
++    for (; *a && *b; a++, b++)
++    {
++        char x = *a, y = *b;
++        if (x >= 'A' && x <= 'Z') x += 'a' - 'A';
++        if (y >= 'A' && y <= 'Z') y += 'a' - 'A';
++        if (x != y) return FALSE;
++    }
++    return *a == *b;
++}
++
++/* KeyValues text: quoted or bare strings, braces, // comments and [$PLATFORM]
++ * conditions, which are skipped. */
++enum token { TOKEN_END, TOKEN_OPEN, TOKEN_CLOSE, TOKEN_STRING };
++
++struct parser
++{
++    const char *p, *end;
++};
++
++static enum token next_token( struct parser *parser, char **string )
++{
++    const char *p = parser->p, *start;
++    char *out;
++
++    for (;;)
++    {
++        while (p < parser->end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
++        if (p + 1 < parser->end && p[0] == '/' && p[1] == '/')
++        {
++            while (p < parser->end && *p != '\n') p++;
++            continue;
++        }
++        if (p < parser->end && *p == '[')
++        {
++            while (p < parser->end && *p != ']' && *p != '\n') p++;
++            if (p < parser->end && *p == ']') p++;
++            continue;
++        }
++        break;
++    }
++    if (p >= parser->end) { parser->p = p; return TOKEN_END; }
++    if (*p == '{') { parser->p = p + 1; return TOKEN_OPEN; }
++    if (*p == '}') { parser->p = p + 1; return TOKEN_CLOSE; }
++
++    if (*p == '"')
++    {
++        start = ++p;
++        while (p < parser->end && *p != '"') p += (*p == '\\' && p + 1 < parser->end) ? 2 : 1;
++        if (!(*string = out = alloc( p - start + 1 ))) return TOKEN_END;
++        for (; start < p; start++)
++        {
++            if (*start == '\\' && start + 1 < p)
++            {
++                start++;
++                *out++ = *start == 'n' ? '\n' : *start == 't' ? '\t' : *start;
++            }
++            else *out++ = *start;
++        }
++        parser->p = p < parser->end ? p + 1 : p;
++        return TOKEN_STRING;
++    }
++
++    start = p;
++    while (p < parser->end && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n'
++           && *p != '{' && *p != '}' && *p != '"')
++        p++;
++    parser->p = p;
++    return (*string = duplicate( start, p - start )) ? TOKEN_STRING : TOKEN_END;
++}
++
++static struct kv *parse_list( struct parser *parser, unsigned int depth )
++{
++    struct kv *head = NULL, **tail = &head, *node;
++    enum token token;
++    char *key, *value;
++
++    if (depth > 32) return NULL;
++    while ((token = next_token( parser, &key )) == TOKEN_STRING)
++    {
++        if (!(node = alloc( sizeof(*node) ))) break;
++        node->key = key;
++        token = next_token( parser, &value );
++        if (token == TOKEN_OPEN) node->child = parse_list( parser, depth + 1 );
++        else if (token == TOKEN_STRING) node->value = value;
++        else break;
++        *tail = node;
++        tail = &node->next;
++    }
++    return head;
++}
++
++static struct kv *find( const struct kv *section, const char *key )
++{
++    const struct kv *node;
++    if (!section) return NULL;
++    for (node = section->child; node; node = node->next)
++        if (same( node->key, key )) return (struct kv *)node;
++    return NULL;
++}
++
++static const char *value( const struct kv *section, const char *key )
++{
++    const struct kv *node = find( section, key );
++    return node ? node->value : NULL;
++}
++
++/* The file's root section, with its name as key. */
++static struct kv *read_kv( const WCHAR *path )
++{
++    struct parser parser;
++    struct kv *root = NULL;
++    LARGE_INTEGER size;
++    DWORD read;
++    HANDLE file;
++    char *text;
++
++    file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL );
++    if (file == INVALID_HANDLE_VALUE) return NULL;
++    if (GetFileSizeEx( file, &size ) && size.QuadPart < (16 << 20) && (text = alloc( size.QuadPart + 1 )))
++    {
++        if (ReadFile( file, text, size.QuadPart, &read, NULL ) && read == size.QuadPart)
++        {
++            parser.p = text;
++            parser.end = text + read;
++            if (read >= 3 && !memcmp( text, "\xef\xbb\xbf", 3 )) parser.p += 3;
++            if ((root = alloc( sizeof(*root) ))) root->child = parse_list( &parser, 0 );
++        }
++    }
++    CloseHandle( file );
++    /* The root section is the file's first key; the files hold no other. */
++    if (root && root->child) return root->child;
++    return NULL;
++}
++
++static int find_set( const char *name )
++{
++    unsigned int i;
++    for (i = 0; i < set_count; i++) if (same( sets[i].name, name )) return i;
++    return -1;
++}
++
++static int find_action( const struct action *actions, unsigned int count, const char *name )
++{
++    unsigned int i;
++    for (i = 0; i < count; i++) if (same( actions[i].name, name )) return i;
++    return -1;
++}
++
++static int add_action( struct action *actions, unsigned int *count, unsigned int max, const char *name,
++                       unsigned int mode )
++{
++    int index = find_action( actions, *count, name );
++    if (index >= 0 || *count >= max) return index;
++    actions[*count].name = duplicate( name, strlen( name ) );
++    actions[*count].mode = mode;
++    return (*count)++;
++}
++
++static unsigned int analog_mode( const char *input_mode )
++{
++    if (same( input_mode, "joystick_camera" )) return SOURCE_MODE_JOYSTICK_CAMERA;
++    if (same( input_mode, "joystick_mouse" )) return SOURCE_MODE_JOYSTICK_MOUSE;
++    if (same( input_mode, "absolute_mouse" )) return SOURCE_MODE_ABSOLUTE_MOUSE;
++    if (same( input_mode, "relative_mouse" )) return SOURCE_MODE_RELATIVE_MOUSE;
++    return SOURCE_MODE_JOYSTICK_MOVE;
++}
++
++/* The actions one set or layer of the manifest declares. */
++static void add_set( const struct kv *section, BOOL layer )
++{
++    struct action_set *set;
++    const struct kv *kind, *node;
++    int index;
++
++    if (set_count >= MAX_SETS || find_set( section->key ) >= 0) return;
++    set = &sets[set_count++];
++    set->name = duplicate( section->key, strlen( section->key ) );
++    set->layer = layer;
++
++    for (kind = section->child; kind; kind = kind->next)
++    {
++        if (!kind->child) continue;
++        for (node = kind->child; node; node = node->next)
++        {
++            if (same( kind->key, "Button" ))
++            {
++                if ((index = add_action( digital_actions, &digital_count, MAX_DIGITAL, node->key, 0 )) >= 0)
++                    set->digital[index] = 1;
++            }
++            else if (same( kind->key, "AnalogTrigger" ))
++            {
++                if ((index = add_action( analog_actions, &analog_count, MAX_ANALOG, node->key,
++                                         SOURCE_MODE_TRIGGER )) >= 0)
++                    set->analog[index] = 1;
++            }
++            else if (same( kind->key, "StickPadGyro" ))
++            {
++                if ((index = add_action( analog_actions, &analog_count, MAX_ANALOG, node->key,
++                                         analog_mode( value( node, "input_mode" ) ) )) >= 0)
++                    set->analog[index] = 1;
++            }
++        }
++    }
++}
++
++static enum source source_named( const char *name )
++{
++    if (same( name, "button_diamond" )) return SOURCE_BUTTONS;
++    if (same( name, "dpad" )) return SOURCE_DPAD;
++    if (same( name, "joystick" ) || same( name, "left_joystick" )) return SOURCE_LEFT_STICK;
++    if (same( name, "right_joystick" )) return SOURCE_RIGHT_STICK;
++    if (same( name, "left_trigger" )) return SOURCE_LEFT_TRIGGER;
++    if (same( name, "right_trigger" )) return SOURCE_RIGHT_TRIGGER;
++    if (same( name, "switch" ) || same( name, "switches" )) return SOURCE_SWITCHES;
++    return SOURCE_COUNT;
++}
++
++/* The button an input of a group names, on the source the group is bound to. */
++static enum button button_named( enum source source, const char *input )
++{
++    static const enum button directions[3][4] =
++    {
++        { BUTTON_DPAD_NORTH, BUTTON_DPAD_SOUTH, BUTTON_DPAD_WEST, BUTTON_DPAD_EAST },
++        { BUTTON_LEFT_STICK_NORTH, BUTTON_LEFT_STICK_SOUTH, BUTTON_LEFT_STICK_WEST, BUTTON_LEFT_STICK_EAST },
++        { BUTTON_RIGHT_STICK_NORTH, BUTTON_RIGHT_STICK_SOUTH, BUTTON_RIGHT_STICK_WEST, BUTTON_RIGHT_STICK_EAST },
++    };
++    const enum button *direction;
++
++    switch (source)
++    {
++    case SOURCE_BUTTONS:
++        if (same( input, "button_a" )) return BUTTON_A;
++        if (same( input, "button_b" )) return BUTTON_B;
++        if (same( input, "button_x" )) return BUTTON_X;
++        if (same( input, "button_y" )) return BUTTON_Y;
++        return BUTTON_NONE;
++    case SOURCE_DPAD:
++    case SOURCE_LEFT_STICK:
++    case SOURCE_RIGHT_STICK:
++        direction = directions[source == SOURCE_DPAD ? 0 : source == SOURCE_LEFT_STICK ? 1 : 2];
++        if (same( input, "dpad_north" ) || same( input, "button_y" )) return direction[0];
++        if (same( input, "dpad_south" ) || same( input, "button_a" )) return direction[1];
++        if (same( input, "dpad_west" ) || same( input, "button_x" )) return direction[2];
++        if (same( input, "dpad_east" ) || same( input, "button_b" )) return direction[3];
++        if (same( input, "click" ))
++            return source == SOURCE_LEFT_STICK ? BUTTON_LEFT_STICK_CLICK
++                 : source == SOURCE_RIGHT_STICK ? BUTTON_RIGHT_STICK_CLICK : BUTTON_NONE;
++        return BUTTON_NONE;
++    case SOURCE_LEFT_TRIGGER:
++        return same( input, "click" ) || same( input, "edge" ) ? BUTTON_LEFT_TRIGGER_CLICK : BUTTON_NONE;
++    case SOURCE_RIGHT_TRIGGER:
++        return same( input, "click" ) || same( input, "edge" ) ? BUTTON_RIGHT_TRIGGER_CLICK : BUTTON_NONE;
++    case SOURCE_SWITCHES:
++        if (same( input, "button_escape" )) return BUTTON_MENU;
++        if (same( input, "button_menu" )) return BUTTON_VIEW;
++        if (same( input, "left_bumper" )) return BUTTON_LEFT_BUMPER;
++        if (same( input, "right_bumper" )) return BUTTON_RIGHT_BUMPER;
++        return BUTTON_NONE;
++    default:
++        return BUTTON_NONE;
++    }
++}
++
++static enum axis source_axis( enum source source )
++{
++    switch (source)
++    {
++    case SOURCE_LEFT_STICK: return AXIS_LEFT_STICK;
++    case SOURCE_RIGHT_STICK: return AXIS_RIGHT_STICK;
++    case SOURCE_LEFT_TRIGGER: return AXIS_LEFT_TRIGGER;
++    case SOURCE_RIGHT_TRIGGER: return AXIS_RIGHT_TRIGGER;
++    case SOURCE_DPAD: return AXIS_DPAD;
++    default: return AXIS_NONE;
++    }
++}
++
++static void add_button( struct source_bindings *bindings, enum button button, BOOL analog, int action )
++{
++    struct button_binding *grown;
++    if (button == BUTTON_NONE || action < 0) return;
++    if (!(grown = alloc( (bindings->button_count + 1) * sizeof(*grown) ))) return;
++    if (bindings->buttons) memcpy( grown, bindings->buttons, bindings->button_count * sizeof(*grown) );
++    grown[bindings->button_count].button = button;
++    grown[bindings->button_count].analog = analog;
++    grown[bindings->button_count].action = action;
++    bindings->buttons = grown;
++    bindings->button_count++;
++}
++
++static void add_axis( struct source_bindings *bindings, enum axis axis, int action )
++{
++    struct axis_binding *grown;
++    if (axis == AXIS_NONE || action < 0) return;
++    if (!(grown = alloc( (bindings->axis_count + 1) * sizeof(*grown) ))) return;
++    if (bindings->axes) memcpy( grown, bindings->axes, bindings->axis_count * sizeof(*grown) );
++    grown[bindings->axis_count].axis = axis;
++    grown[bindings->axis_count].action = action;
++    bindings->axes = grown;
++    bindings->axis_count++;
++}
++
++/* The action a "game_action <set> <action>" binding names. */
++static void bind( struct source_bindings *bindings, enum button button, const char *binding )
++{
++    char words[3][128];
++    unsigned int word, length;
++    int action;
++
++    for (word = 0; word < 3; word++)
++    {
++        while (*binding == ' ' || *binding == '\t') binding++;
++        for (length = 0; binding[length] && binding[length] != ' ' && binding[length] != '\t'
++             && binding[length] != ','; length++) ;
++        if (!length || length >= sizeof(words[0])) return;
++        memcpy( words[word], binding, length );
++        words[word][length] = 0;
++        binding += length;
++    }
++    if (!same( words[0], "game_action" )) return;
++    if ((action = find_action( digital_actions, digital_count, words[2] )) >= 0)
++        add_button( bindings, button, FALSE, action );
++    else if ((action = find_action( analog_actions, analog_count, words[2] )) >= 0)
++        add_button( bindings, button, TRUE, action );
++}
++
++/* The bindings of one group of the layout, on the source a preset binds it to. */
++static void bind_group( struct source_bindings *bindings, enum source source, const struct kv *group,
++                        const char *set_name )
++{
++    const struct kv *inputs = find( group, "inputs" ), *input, *activators, *activator, *list, *binding;
++    const struct kv *actions = find( group, "gameactions" );
++    const char *analog = NULL;
++    int action;
++
++    for (input = inputs ? inputs->child : NULL; input; input = input->next)
++    {
++        enum button button = button_named( source, input->key );
++        if (button == BUTTON_NONE || !(activators = find( input, "activators" ))) continue;
++        for (activator = activators->child; activator; activator = activator->next)
++        {
++            /* Long, double, start and release presses, chords and toggles are not served. */
++            if (!same( activator->key, "Full_Press" ) || !(list = find( activator, "bindings" ))) continue;
++            for (binding = list->child; binding; binding = binding->next)
++                if (binding->value && same( binding->key, "binding" )) bind( bindings, button, binding->value );
++        }
++    }
++
++    if (actions && !(analog = value( actions, set_name )) && actions->child) analog = actions->child->value;
++    if (analog && (action = find_action( analog_actions, analog_count, analog )) >= 0)
++        add_axis( bindings, source_axis( source ), action );
++}
++
++static const struct kv *find_group( const struct kv *layout, const char *id )
++{
++    const struct kv *node;
++    for (node = layout->child; node; node = node->next)
++        if (same( node->key, "group" ) && same( value( node, "id" ), id )) return node;
++    return NULL;
++}
++
++/* Each preset of the layout binds the groups of one action set or layer. */
++static void bind_presets( const struct kv *layout )
++{
++    const struct kv *preset, *groups, *entry;
++    char source_name[64];
++    const char *text;
++    unsigned int length;
++    int index;
++
++    for (preset = layout->child; preset; preset = preset->next)
++    {
++        if (!same( preset->key, "preset" ) || (index = find_set( value( preset, "name" ) )) < 0) continue;
++        if (!(groups = find( preset, "group_source_bindings" ))) continue;
++        for (entry = groups->child; entry; entry = entry->next)
++        {
++            const struct kv *group;
++            enum source source;
++
++            /* "<source> active", or "inactive" and "modeshift" for groups the preset only switches to. */
++            if (!(text = entry->value)) continue;
++            for (length = 0; text[length] && text[length] != ' '; length++) ;
++            if (!length || length >= sizeof(source_name)) continue;
++            memcpy( source_name, text, length );
++            source_name[length] = 0;
++            text += length;
++            while (*text == ' ') text++;
++            if (strncmp( text, "active", 6 ) || strstr( text, "modeshift" )) continue;
++            if ((source = source_named( source_name )) == SOURCE_COUNT) continue;
++            if (!(group = find_group( layout, entry->key ))) continue;
++            sets[index].sources[source].bound = TRUE;
++            bind_group( &sets[index].sources[source], source, group, sets[index].name );
++        }
++    }
++}
++
++static BOOL directory_of( const WCHAR *path, WCHAR *directory )
++{
++    WCHAR *slash;
++    if (wcslen( path ) >= MAX_PATH) return FALSE;
++    wcscpy( directory, path );
++    if (!(slash = wcsrchr( directory, '\\' )) && !(slash = wcsrchr( directory, '/' ))) return FALSE;
++    slash[1] = 0;
++    return TRUE;
++}
++
++static BOOL join( const WCHAR *directory, const char *name, WCHAR *path )
++{
++    unsigned int length = wcslen( directory );
++    WCHAR *p;
++    if (!MultiByteToWideChar( CP_UTF8, 0, name, -1, path + length, MAX_PATH - length )) return FALSE;
++    memcpy( path, directory, length * sizeof(WCHAR) );
++    for (p = path + length; *p; p++) if (*p == '/') *p = '\\';
++    return TRUE;
++}
++
++/* The game's action manifest: the one it named, else steam_input_manifest.vdf
++ * or another "Action Manifest" beside its executable. */
++static struct kv *read_manifest( WCHAR *path )
++{
++    WIN32_FIND_DATAW data;
++    WCHAR directory[MAX_PATH];
++    struct kv *manifest;
++    HANDLE search;
++
++    if (manifest_override[0])
++    {
++        wcscpy( path, manifest_override );
++        return read_kv( path );
++    }
++    if (!GetModuleFileNameW( NULL, path, MAX_PATH ) || !directory_of( path, directory )) return NULL;
++    if (join( directory, "steam_input_manifest.vdf", path ) && (manifest = read_kv( path ))
++        && same( manifest->key, "Action Manifest" ))
++        return manifest;
++    if (!join( directory, "*.vdf", path )) return NULL;
++    if ((search = FindFirstFileW( path, &data )) == INVALID_HANDLE_VALUE) return NULL;
++    manifest = NULL;
++    do
++    {
++        if (wcslen( directory ) + wcslen( data.cFileName ) >= MAX_PATH) continue;
++        wcscpy( path, directory );
++        wcscat( path, data.cFileName );
++        if ((manifest = read_kv( path )) && same( manifest->key, "Action Manifest" )) break;
++        manifest = NULL;
++    } while (FindNextFileW( search, &data ));
++    FindClose( search );
++    return manifest;
++}
++
++/* The layout for Xbox controllers the manifest names, or its first. */
++static struct kv *read_layout( const struct kv *manifest, const WCHAR *manifest_path, WCHAR *path )
++{
++    static const char *types[] = { "controller_xboxone", "controller_xbox360" };
++    const struct kv *configurations = find( manifest, "configurations" ), *configuration = NULL, *entry;
++    WCHAR directory[MAX_PATH];
++    struct kv *layout;
++    const char *name;
++    unsigned int i;
++
++    if (!configurations || !directory_of( manifest_path, directory )) return NULL;
++    for (i = 0; i < ARRAY_SIZE(types) && !configuration; i++) configuration = find( configurations, types[i] );
++    if (!configuration) configuration = configurations->child;
++    for (; configuration; configuration = configuration->next)
++    {
++        for (entry = configuration->child; entry; entry = entry->next)
++        {
++            if (!(name = value( entry, "path" )) || !join( directory, name, path )) continue;
++            if ((layout = read_kv( path )) && same( layout->key, "controller_mappings" )) return layout;
++        }
++    }
++    return NULL;
++}
++
++static void load(void)
++{
++    WCHAR manifest_path[MAX_PATH], layout_path[MAX_PATH];
++    const struct kv *manifest, *layout, *section, *node;
++    const char *text;
++
++    if (loaded) return;
++    loaded = TRUE;
++    if (!(manifest = read_manifest( manifest_path )))
++    {
++        WARN( "No action manifest: no controller.\n" );
++        return;
++    }
++    if ((section = find( manifest, "actions" )))
++        for (node = section->child; node; node = node->next) if (node->child) add_set( node, FALSE );
++    if ((section = find( manifest, "action_layers" )))
++        for (node = section->child; node; node = node->next) if (node->child) add_set( node, TRUE );
++    if (!(layout = read_layout( manifest, manifest_path, layout_path )))
++    {
++        WARN( "No layout in %s: no controller.\n", debugstr_w(manifest_path) );
++        set_count = 0;
++        return;
++    }
++    bind_presets( layout );
++    if ((text = value( layout, "major_revision" ))) layout_major = strtol( text, NULL, 10 );
++    if ((text = value( layout, "minor_revision" ))) layout_minor = strtol( text, NULL, 10 );
++    MESSAGE( "steaminput: serving XInput gamepads with %s: %u action sets, %u digital and %u analog actions\n",
++             debugstr_w(layout_path), set_count, digital_count, analog_count );
++}
++
++static void load_xinput(void)
++{
++    HMODULE module;
++    if (pXInputGetState) return;
++    if (!(module = LoadLibraryW( L"xinput1_4.dll" )) && !(module = LoadLibraryW( L"xinput1_3.dll" ))) return;
++    pXInputSetState = (void *)GetProcAddress( module, "XInputSetState" );
++    pXInputGetState = (void *)GetProcAddress( module, "XInputGetState" );
++}
++
++static float stick( SHORT value )
++{
++    return value < 0 ? value / 32768.0f : value / 32767.0f;
++}
++
++/* A radial deadzone, rescaled so that the stick still reaches 1. */
++static void deadzone( float *x, float *y )
++{
++    float length = sqrtf( *x * *x + *y * *y ), scale;
++    if (length <= STICK_DEADZONE)
++    {
++        *x = *y = 0.0f;
++        return;
++    }
++    scale = (length > 1.0f ? 1.0f : (length - STICK_DEADZONE) / (1.0f - STICK_DEADZONE)) / length;
++    *x *= scale;
++    *y *= scale;
++}
++
++static void read_controller( struct controller *controller )
++{
++    const XINPUT_GAMEPAD *pad = &controller->xinput.Gamepad;
++    WORD held = pad->wButtons;
++    BOOL *buttons = controller->buttons;
++    float (*axes)[2] = controller->axes;
++    unsigned int side;
++
++    memset( buttons, 0, sizeof(controller->buttons) );
++    buttons[BUTTON_A] = !!(held & XINPUT_GAMEPAD_A);
++    buttons[BUTTON_B] = !!(held & XINPUT_GAMEPAD_B);
++    buttons[BUTTON_X] = !!(held & XINPUT_GAMEPAD_X);
++    buttons[BUTTON_Y] = !!(held & XINPUT_GAMEPAD_Y);
++    buttons[BUTTON_LEFT_BUMPER] = !!(held & XINPUT_GAMEPAD_LEFT_SHOULDER);
++    buttons[BUTTON_RIGHT_BUMPER] = !!(held & XINPUT_GAMEPAD_RIGHT_SHOULDER);
++    buttons[BUTTON_MENU] = !!(held & XINPUT_GAMEPAD_START);
++    buttons[BUTTON_VIEW] = !!(held & XINPUT_GAMEPAD_BACK);
++    buttons[BUTTON_LEFT_STICK_CLICK] = !!(held & XINPUT_GAMEPAD_LEFT_THUMB);
++    buttons[BUTTON_RIGHT_STICK_CLICK] = !!(held & XINPUT_GAMEPAD_RIGHT_THUMB);
++    buttons[BUTTON_DPAD_NORTH] = !!(held & XINPUT_GAMEPAD_DPAD_UP);
++    buttons[BUTTON_DPAD_SOUTH] = !!(held & XINPUT_GAMEPAD_DPAD_DOWN);
++    buttons[BUTTON_DPAD_WEST] = !!(held & XINPUT_GAMEPAD_DPAD_LEFT);
++    buttons[BUTTON_DPAD_EAST] = !!(held & XINPUT_GAMEPAD_DPAD_RIGHT);
++
++    /* Up is positive, as in XInput. */
++    axes[AXIS_LEFT_STICK][0] = stick( pad->sThumbLX );
++    axes[AXIS_LEFT_STICK][1] = stick( pad->sThumbLY );
++    axes[AXIS_RIGHT_STICK][0] = stick( pad->sThumbRX );
++    axes[AXIS_RIGHT_STICK][1] = stick( pad->sThumbRY );
++    deadzone( &axes[AXIS_LEFT_STICK][0], &axes[AXIS_LEFT_STICK][1] );
++    deadzone( &axes[AXIS_RIGHT_STICK][0], &axes[AXIS_RIGHT_STICK][1] );
++    axes[AXIS_LEFT_TRIGGER][0] = pad->bLeftTrigger / 255.0f;
++    axes[AXIS_RIGHT_TRIGGER][0] = pad->bRightTrigger / 255.0f;
++    axes[AXIS_LEFT_TRIGGER][1] = axes[AXIS_RIGHT_TRIGGER][1] = 0.0f;
++    axes[AXIS_DPAD][0] = (float)buttons[BUTTON_DPAD_EAST] - buttons[BUTTON_DPAD_WEST];
++    axes[AXIS_DPAD][1] = (float)buttons[BUTTON_DPAD_NORTH] - buttons[BUTTON_DPAD_SOUTH];
++
++    buttons[BUTTON_LEFT_TRIGGER_CLICK] = axes[AXIS_LEFT_TRIGGER][0] >= TRIGGER_CLICK;
++    buttons[BUTTON_RIGHT_TRIGGER_CLICK] = axes[AXIS_RIGHT_TRIGGER][0] >= TRIGGER_CLICK;
++    for (side = 0; side < 2; side++)
++    {
++        const float *xy = axes[side ? AXIS_RIGHT_STICK : AXIS_LEFT_STICK];
++        enum button north = side ? BUTTON_RIGHT_STICK_NORTH : BUTTON_LEFT_STICK_NORTH;
++        buttons[north] = xy[1] >= STICK_PRESS;
++        buttons[north + 1] = xy[1] <= -STICK_PRESS; /* south */
++        buttons[north + 2] = xy[0] <= -STICK_PRESS; /* west */
++        buttons[north + 3] = xy[0] >= STICK_PRESS;  /* east */
++    }
++}
++
++/* The bindings in effect on one source: the action set's, unless an active
++ * layer binds that source, the last one activated first. */
++static const struct source_bindings *effective( const struct controller *controller, enum source source )
++{
++    const struct source_bindings *bindings = NULL;
++    unsigned int i;
++
++    if (controller->set && controller->set <= set_count)
++        bindings = &sets[controller->set - 1].sources[source];
++    for (i = 0; i < controller->layer_count; i++)
++    {
++        const struct source_bindings *layer = &sets[controller->layers[i] - 1].sources[source];
++        if (layer->bound) bindings = layer;
++    }
++    return bindings;
++}
++
++static BOOL declares( const struct controller *controller, BOOL analog, unsigned int action )
++{
++    unsigned int i;
++    if (controller->set && controller->set <= set_count
++        && (analog ? sets[controller->set - 1].analog : sets[controller->set - 1].digital)[action])
++        return TRUE;
++    for (i = 0; i < controller->layer_count; i++)
++        if ((analog ? sets[controller->layers[i] - 1].analog : sets[controller->layers[i] - 1].digital)[action])
++            return TRUE;
++    return FALSE;
++}
++
++/* Every action's state, from the controller's inputs and the bindings in effect. */
++static void evaluate( struct controller *controller )
++{
++    unsigned int source, i;
++
++    for (i = 0; i < digital_count; i++)
++    {
++        controller->digital[i].state = FALSE;
++        controller->digital[i].active = declares( controller, FALSE, i );
++    }
++    for (i = 0; i < analog_count; i++)
++    {
++        controller->analog[i].x = controller->analog[i].y = 0.0f;
++        controller->analog[i].active = declares( controller, TRUE, i );
++    }
++
++    for (source = 0; source < SOURCE_COUNT; source++)
++    {
++        const struct source_bindings *bindings = effective( controller, source );
++        if (!bindings) continue;
++        for (i = 0; i < bindings->button_count; i++)
++        {
++            const struct button_binding *binding = &bindings->buttons[i];
++            if (!controller->buttons[binding->button]) continue;
++            if (!binding->analog) controller->digital[binding->action].state = TRUE;
++            else controller->analog[binding->action].x = 1.0f;
++        }
++        for (i = 0; i < bindings->axis_count; i++)
++        {
++            const struct axis_binding *binding = &bindings->axes[i];
++            struct analog_state *state = &controller->analog[binding->action];
++            const float *xy = controller->axes[binding->axis];
++            /* Of two sources on one action, the one pushed further counts. */
++            if (xy[0] * xy[0] + xy[1] * xy[1] > state->x * state->x + state->y * state->y)
++            {
++                state->x = xy[0];
++                state->y = xy[1];
++            }
++        }
++    }
++}
++
++static void connect_controller( struct controller *controller )
++{
++    memset( controller, 0, sizeof(*controller) );
++    controller->connected = TRUE;
++    controller->set = default_set <= set_count ? default_set : 0;
++    controller->layer_count = default_layer_count;
++    memcpy( controller->layers, default_layers, sizeof(default_layers) );
++}
++
++/* Reads every XInput slot. Called with the lock held. */
++static void poll(void)
++{
++    unsigned int slot;
++    XINPUT_STATE state;
++
++    QueryPerformanceCounter( &last_poll );
++    if (!pXInputGetState || !set_count) return;
++    for (slot = 0; slot < SLOTS; slot++)
++    {
++        struct controller *controller = &controllers[slot];
++        if (pXInputGetState( slot, &state ) != ERROR_SUCCESS)
++        {
++            if (controller->connected) TRACE( "controller %u disconnected\n", slot );
++            changed |= controller->connected;
++            controller->connected = FALSE;
++            continue;
++        }
++        if (!controller->connected)
++        {
++            TRACE( "controller %u connected\n", slot );
++            connect_controller( controller );
++            changed = TRUE;
++        }
++        else if (state.dwPacketNumber == controller->xinput.dwPacketNumber) continue;
++        controller->xinput = state;
++        read_controller( controller );
++        evaluate( controller );
++        changed = TRUE;
++    }
++}
++
++/* Without RunFrame, a game's reads poll, at most once a millisecond. */
++static void poll_if_stale(void)
++{
++    LARGE_INTEGER now;
++    if (explicit_run_frame) return;
++    QueryPerformanceCounter( &now );
++    if (!frequency.QuadPart) QueryPerformanceFrequency( &frequency );
++    if ((now.QuadPart - last_poll.QuadPart) * 1000 >= frequency.QuadPart) poll();
++}
++
++static struct controller *controller_for( uint64_t handle )
++{
++    if (handle < HANDLE_BASE || handle >= HANDLE_BASE + SLOTS) return NULL;
++    if (!controllers[handle - HANDLE_BASE].connected) return NULL;
++    return &controllers[handle - HANDLE_BASE];
++}
++
++/* Room for one event per action of every connected controller, once one changed. */
++static SteamInputActionEvent_t *event_room( SteamInputActionEvent_t **events )
++{
++    unsigned int slot, connected = 0;
++    if (*events) return *events;
++    for (slot = 0; slot < SLOTS; slot++) connected += controllers[slot].connected;
++    return *events = alloc( connected * (digital_count + analog_count) * sizeof(**events) );
++}
++
++/* The events of every change since the last frame. Called with the lock held. */
++static unsigned int collect_events( SteamInputActionEvent_t **events )
++{
++    unsigned int slot, i, count = 0;
++    SteamInputActionEvent_t *event;
++
++    *events = NULL;
++    if (!action_callback) return 0;
++    for (slot = 0; slot < SLOTS; slot++)
++    {
++        struct controller *controller = &controllers[slot];
++        if (!controller->connected) continue;
++        for (i = 0; i < digital_count; i++)
++        {
++            InputDigitalActionData_t data;
++            uint64_t action = i + 1;
++            if (!memcmp( &controller->digital[i], &controller->sent_digital[i], sizeof(controller->digital[i]) ))
++                continue;
++            if (!event_room( events )) return 0;
++            controller->sent_digital[i] = controller->digital[i];
++            event = &(*events)[count++];
++            event->controllerHandle = HANDLE_BASE + slot;
++            event->eEventType = EVENT_DIGITAL;
++            data.bState = controller->digital[i].state;
++            data.bActive = controller->digital[i].active;
++            memcpy( event->x._, &action, sizeof(action) );
++            memcpy( event->x._ + sizeof(action), &data, sizeof(data) );
++        }
++        for (i = 0; i < analog_count; i++)
++        {
++            InputAnalogActionData_t data;
++            uint64_t action = i + 1;
++            if (!memcmp( &controller->analog[i], &controller->sent_analog[i], sizeof(controller->analog[i]) ))
++                continue;
++            if (!event_room( events )) return 0;
++            controller->sent_analog[i] = controller->analog[i];
++            event = &(*events)[count++];
++            event->controllerHandle = HANDLE_BASE + slot;
++            event->eEventType = EVENT_ANALOG;
++            data.eMode = analog_actions[i].mode;
++            data.x = controller->analog[i].x;
++            data.y = controller->analog[i].y;
++            data.bActive = controller->analog[i].active;
++            memcpy( event->x._, &action, sizeof(action) );
++            memcpy( event->x._ + sizeof(action), &data, sizeof(data) );
++        }
++    }
++    return count;
++}
++
++static void dispatch_events( SteamInputActionEvent_t *events, unsigned int count )
++{
++    void (W_CDECL *callback)( SteamInputActionEvent_t * ) = action_callback;
++    unsigned int i;
++    if (callback) for (i = 0; i < count; i++) callback( &events[i] );
++    HeapFree( GetProcessHeap(), 0, events );
++}
++
++/* The interfaces this serves, for the methods Valve's client still answers. */
++extern int8_t __thiscall winISteamInput_SteamInput005_Init( struct w_iface *, int8_t );
++extern int8_t __thiscall winISteamInput_SteamInput006_Init( struct w_iface *, int8_t );
++extern int8_t __thiscall winISteamInput_SteamInput007_Init( struct w_iface *, int8_t );
++extern int8_t __thiscall winISteamInput_SteamInput005_Shutdown( struct w_iface * );
++extern int8_t __thiscall winISteamInput_SteamInput006_Shutdown( struct w_iface * );
++extern int8_t __thiscall winISteamInput_SteamInput007_Shutdown( struct w_iface * );
++extern void __thiscall winISteamInput_SteamInput005_RunFrame( struct w_iface *, int8_t );
++extern void __thiscall winISteamInput_SteamInput006_RunFrame( struct w_iface *, int8_t );
++extern void __thiscall winISteamInput_SteamInput007_RunFrame( struct w_iface *, int8_t );
++
++static vtable_ptr *vtables[3]; /* SteamInput005 to 007 */
++
++static unsigned int version_of( struct w_iface *iface )
++{
++    unsigned int i;
++    for (i = 0; i < ARRAY_SIZE(vtables); i++) if (iface->vtable == vtables[i]) return 5 + i;
++    return 0;
++}
++
++int8_t __thiscall obelisk_input_Init( struct w_iface *_this, int8_t bExplicitlyCallRunFrame )
++{
++    int8_t ret = TRUE;
++    TRACE( "%p, %d\n", _this, bExplicitlyCallRunFrame );
++    switch (version_of( _this ))
++    {
++    case 5: ret = winISteamInput_SteamInput005_Init( _this, bExplicitlyCallRunFrame ); break;
++    case 6: ret = winISteamInput_SteamInput006_Init( _this, bExplicitlyCallRunFrame ); break;
++    case 7: ret = winISteamInput_SteamInput007_Init( _this, bExplicitlyCallRunFrame ); break;
++    }
++    if (!ret) WARN( "Valve's client refused Init.\n" );
++    AcquireSRWLockExclusive( &lock );
++    explicit_run_frame = bExplicitlyCallRunFrame;
++    load();
++    load_xinput();
++    poll();
++    ReleaseSRWLockExclusive( &lock );
++    return TRUE;
++}
++
++int8_t __thiscall obelisk_input_Shutdown( struct w_iface *_this )
++{
++    TRACE( "%p\n", _this );
++    AcquireSRWLockExclusive( &lock );
++    action_callback = NULL;
++    ReleaseSRWLockExclusive( &lock );
++    switch (version_of( _this ))
++    {
++    case 5: winISteamInput_SteamInput005_Shutdown( _this ); break;
++    case 6: winISteamInput_SteamInput006_Shutdown( _this ); break;
++    case 7: winISteamInput_SteamInput007_Shutdown( _this ); break;
++    }
++    return TRUE;
++}
++
++int8_t __thiscall obelisk_input_SetInputActionManifestFilePath( struct w_iface *_this, const char *path )
++{
++    TRACE( "%p, %s\n", _this, debugstr_a(path) );
++    if (!path) return FALSE;
++    AcquireSRWLockExclusive( &lock );
++    /* Only before the manifest is read: the actions keep their handles. */
++    if (!loaded) MultiByteToWideChar( CP_UTF8, 0, path, -1, manifest_override, MAX_PATH );
++    ReleaseSRWLockExclusive( &lock );
++    return TRUE;
++}
++
++void __thiscall obelisk_input_RunFrame( struct w_iface *_this, int8_t bReservedValue )
++{
++    SteamInputActionEvent_t *events = NULL;
++    unsigned int count;
++
++    switch (version_of( _this ))
++    {
++    case 5: winISteamInput_SteamInput005_RunFrame( _this, bReservedValue ); break;
++    case 6: winISteamInput_SteamInput006_RunFrame( _this, bReservedValue ); break;
++    case 7: winISteamInput_SteamInput007_RunFrame( _this, bReservedValue ); break;
++    }
++    AcquireSRWLockExclusive( &lock );
++    poll();
++    count = collect_events( &events );
++    ReleaseSRWLockExclusive( &lock );
++    /* Outside the lock: the callback may read actions. */
++    if (events) dispatch_events( events, count );
++}
++
++int8_t __thiscall obelisk_input_BWaitForData( struct w_iface *_this, int8_t bWaitForever, uint32_t unTimeout )
++{
++    DWORD start = GetTickCount();
++    BOOL ret;
++
++    TRACE( "%p, %d, %u\n", _this, bWaitForever, unTimeout );
++    for (;;)
++    {
++        AcquireSRWLockExclusive( &lock );
++        poll();
++        ret = changed;
++        changed = FALSE;
++        ReleaseSRWLockExclusive( &lock );
++        if (ret || (!bWaitForever && GetTickCount() - start >= unTimeout)) return ret;
++        Sleep( 4 );
++    }
++}
++
++int8_t __thiscall obelisk_input_BNewDataAvailable( struct w_iface *_this )
++{
++    BOOL ret;
++    AcquireSRWLockExclusive( &lock );
++    poll_if_stale();
++    ret = changed;
++    changed = FALSE;
++    ReleaseSRWLockExclusive( &lock );
++    return ret;
++}
++
++int32_t __thiscall obelisk_input_GetConnectedControllers( struct w_iface *_this, uint64_t *handlesOut )
++{
++    unsigned int slot, count = 0;
++
++    AcquireSRWLockExclusive( &lock );
++    poll_if_stale();
++    for (slot = 0; slot < SLOTS && count < MAX_CONTROLLERS; slot++)
++        if (controllers[slot].connected && handlesOut) handlesOut[count++] = HANDLE_BASE + slot;
++    ReleaseSRWLockExclusive( &lock );
++    return count;
++}
++
++void __thiscall obelisk_input_EnableActionEventCallbacks( struct w_iface *_this,
++                                                          void (*W_CDECL pCallback)( SteamInputActionEvent_t * ) )
++{
++    unsigned int slot;
++
++    TRACE( "%p, %p\n", _this, pCallback );
++    AcquireSRWLockExclusive( &lock );
++    action_callback = pCallback;
++    /* The next frame tells each action's state again. */
++    for (slot = 0; slot < SLOTS; slot++)
++    {
++        memset( controllers[slot].sent_digital, 0xff, sizeof(controllers[slot].sent_digital) );
++        memset( controllers[slot].sent_analog, 0xff, sizeof(controllers[slot].sent_analog) );
++    }
++    ReleaseSRWLockExclusive( &lock );
++}
++
++uint64_t __thiscall obelisk_input_GetActionSetHandle( struct w_iface *_this, const char *pszActionSetName )
++{
++    uint64_t ret;
++    AcquireSRWLockShared( &lock );
++    ret = find_set( pszActionSetName ) + 1;
++    ReleaseSRWLockShared( &lock );
++    TRACE( "%p, %s -> %s\n", _this, debugstr_a(pszActionSetName), wine_dbgstr_longlong(ret) );
++    return ret;
++}
++
++/* Applies `apply` to the controller `handle` names, or to every one and those to come. */
++static void for_controllers( uint64_t handle, void (*apply)( unsigned int *set, unsigned int *layer_count,
++                                                             unsigned int *layers, uint64_t ), uint64_t arg )
++{
++    struct controller *controller;
++    unsigned int slot;
++
++    AcquireSRWLockExclusive( &lock );
++    if (handle == ALL_CONTROLLERS)
++    {
++        apply( &default_set, &default_layer_count, default_layers, arg );
++        for (slot = 0; slot < SLOTS; slot++)
++        {
++            if (!controllers[slot].connected) continue;
++            apply( &controllers[slot].set, &controllers[slot].layer_count, controllers[slot].layers, arg );
++            evaluate( &controllers[slot] );
++        }
++    }
++    else if ((controller = controller_for( handle )))
++    {
++        apply( &controller->set, &controller->layer_count, controller->layers, arg );
++        evaluate( controller );
++    }
++    ReleaseSRWLockExclusive( &lock );
++}
++
++static void apply_set( unsigned int *set, unsigned int *layer_count, unsigned int *layers, uint64_t arg )
++{
++    if (arg && arg <= set_count && !sets[arg - 1].layer) *set = arg;
++}
++
++static void apply_layer( unsigned int *set, unsigned int *layer_count, unsigned int *layers, uint64_t arg )
++{
++    unsigned int i;
++    if (!arg || arg > set_count || !sets[arg - 1].layer) return;
++    for (i = 0; i < *layer_count; i++) if (layers[i] == arg) return;
++    if (*layer_count < MAX_LAYERS) layers[(*layer_count)++] = arg;
++}
++
++static void remove_layer( unsigned int *set, unsigned int *layer_count, unsigned int *layers, uint64_t arg )
++{
++    unsigned int i;
++    for (i = 0; i < *layer_count; i++)
++    {
++        if (layers[i] != arg) continue;
++        memmove( layers + i, layers + i + 1, (*layer_count - i - 1) * sizeof(*layers) );
++        (*layer_count)--;
++        return;
++    }
++}
++
++static void remove_layers( unsigned int *set, unsigned int *layer_count, unsigned int *layers, uint64_t arg )
++{
++    *layer_count = 0;
++}
++
++void __thiscall obelisk_input_ActivateActionSet( struct w_iface *_this, uint64_t inputHandle,
++                                                 uint64_t actionSetHandle )
++{
++    TRACE( "%p, %s, %s\n", _this, wine_dbgstr_longlong(inputHandle), wine_dbgstr_longlong(actionSetHandle) );
++    for_controllers( inputHandle, apply_set, actionSetHandle );
++}
++
++uint64_t __thiscall obelisk_input_GetCurrentActionSet( struct w_iface *_this, uint64_t inputHandle )
++{
++    struct controller *controller;
++    uint64_t ret = 0;
++    AcquireSRWLockShared( &lock );
++    if ((controller = controller_for( inputHandle ))) ret = controller->set;
++    ReleaseSRWLockShared( &lock );
++    return ret;
++}
++
++void __thiscall obelisk_input_ActivateActionSetLayer( struct w_iface *_this, uint64_t inputHandle,
++                                                      uint64_t actionSetLayerHandle )
++{
++    TRACE( "%p, %s, %s\n", _this, wine_dbgstr_longlong(inputHandle), wine_dbgstr_longlong(actionSetLayerHandle) );
++    for_controllers( inputHandle, apply_layer, actionSetLayerHandle );
++}
++
++void __thiscall obelisk_input_DeactivateActionSetLayer( struct w_iface *_this, uint64_t inputHandle,
++                                                        uint64_t actionSetLayerHandle )
++{
++    TRACE( "%p, %s, %s\n", _this, wine_dbgstr_longlong(inputHandle), wine_dbgstr_longlong(actionSetLayerHandle) );
++    for_controllers( inputHandle, remove_layer, actionSetLayerHandle );
++}
++
++void __thiscall obelisk_input_DeactivateAllActionSetLayers( struct w_iface *_this, uint64_t inputHandle )
++{
++    TRACE( "%p, %s\n", _this, wine_dbgstr_longlong(inputHandle) );
++    for_controllers( inputHandle, remove_layers, 0 );
++}
++
++int32_t __thiscall obelisk_input_GetActiveActionSetLayers( struct w_iface *_this, uint64_t inputHandle,
++                                                           uint64_t *handlesOut )
++{
++    struct controller *controller;
++    unsigned int i, count = 0;
++    AcquireSRWLockShared( &lock );
++    if ((controller = controller_for( inputHandle )) && handlesOut)
++        for (i = 0; i < controller->layer_count; i++) handlesOut[count++] = controller->layers[i];
++    ReleaseSRWLockShared( &lock );
++    return count;
++}
++
++uint64_t __thiscall obelisk_input_GetDigitalActionHandle( struct w_iface *_this, const char *pszActionName )
++{
++    uint64_t ret;
++    AcquireSRWLockShared( &lock );
++    ret = find_action( digital_actions, digital_count, pszActionName ) + 1;
++    ReleaseSRWLockShared( &lock );
++    TRACE( "%p, %s -> %s\n", _this, debugstr_a(pszActionName), wine_dbgstr_longlong(ret) );
++    return ret;
++}
++
++InputDigitalActionData_t * __thiscall obelisk_input_GetDigitalActionData( struct w_iface *_this,
++                                                                          InputDigitalActionData_t *_ret,
++                                                                          uint64_t inputHandle,
++                                                                          uint64_t digitalActionHandle )
++{
++    struct controller *controller;
++
++    _ret->bState = _ret->bActive = FALSE;
++    AcquireSRWLockExclusive( &lock );
++    poll_if_stale();
++    if ((controller = controller_for( inputHandle )) && digitalActionHandle
++        && digitalActionHandle <= digital_count)
++    {
++        _ret->bState = controller->digital[digitalActionHandle - 1].state;
++        _ret->bActive = controller->digital[digitalActionHandle - 1].active;
++    }
++    ReleaseSRWLockExclusive( &lock );
++    return _ret;
++}
++
++/* The origins one action set binds to an action. */
++static int32_t origins( uint64_t actionSetHandle, BOOL analog, uint64_t actionHandle, uint32_t *originsOut )
++{
++    unsigned int source, i, j, count = 0;
++    uint32_t origin;
++
++    if (!originsOut || !actionSetHandle || actionSetHandle > set_count || !actionHandle) return 0;
++    for (source = 0; source < SOURCE_COUNT; source++)
++    {
++        const struct source_bindings *bindings = &sets[actionSetHandle - 1].sources[source];
++        for (i = 0; i < bindings->button_count + bindings->axis_count && count < MAX_ORIGINS; i++)
++        {
++            if (i < bindings->button_count)
++            {
++                const struct button_binding *binding = &bindings->buttons[i];
++                if (!binding->analog != !analog || binding->action != actionHandle - 1) continue;
++                origin = ORIGIN_XBOXONE_A + binding->button;
++            }
++            else
++            {
++                const struct axis_binding *binding = &bindings->axes[i - bindings->button_count];
++                if (!analog || binding->action != actionHandle - 1) continue;
++                origin = axis_origins[binding->axis];
++            }
++            for (j = 0; j < count; j++) if (originsOut[j] == origin) break;
++            if (j == count) originsOut[count++] = origin;
++        }
++    }
++    return count;
++}
++
++int32_t __thiscall obelisk_input_GetDigitalActionOrigins( struct w_iface *_this, uint64_t inputHandle,
++                                                          uint64_t actionSetHandle, uint64_t digitalActionHandle,
++                                                          uint32_t *originsOut )
++{
++    int32_t ret;
++    AcquireSRWLockShared( &lock );
++    ret = controller_for( inputHandle ) ? origins( actionSetHandle, FALSE, digitalActionHandle, originsOut ) : 0;
++    ReleaseSRWLockShared( &lock );
++    return ret;
++}
++
++const char * __thiscall obelisk_input_GetStringForDigitalActionName( struct w_iface *_this, uint64_t eActionHandle )
++{
++    const char *ret = NULL;
++    AcquireSRWLockShared( &lock );
++    if (eActionHandle && eActionHandle <= digital_count) ret = digital_actions[eActionHandle - 1].name;
++    ReleaseSRWLockShared( &lock );
++    return ret;
++}
++
++uint64_t __thiscall obelisk_input_GetAnalogActionHandle( struct w_iface *_this, const char *pszActionName )
++{
++    uint64_t ret;
++    AcquireSRWLockShared( &lock );
++    ret = find_action( analog_actions, analog_count, pszActionName ) + 1;
++    ReleaseSRWLockShared( &lock );
++    TRACE( "%p, %s -> %s\n", _this, debugstr_a(pszActionName), wine_dbgstr_longlong(ret) );
++    return ret;
++}
++
++InputAnalogActionData_t * __thiscall obelisk_input_GetAnalogActionData( struct w_iface *_this,
++                                                                        InputAnalogActionData_t *_ret,
++                                                                        uint64_t inputHandle,
++                                                                        uint64_t analogActionHandle )
++{
++    struct controller *controller;
++
++    memset( _ret, 0, sizeof(*_ret) );
++    AcquireSRWLockExclusive( &lock );
++    poll_if_stale();
++    if (analogActionHandle && analogActionHandle <= analog_count)
++    {
++        _ret->eMode = analog_actions[analogActionHandle - 1].mode;
++        if ((controller = controller_for( inputHandle )))
++        {
++            _ret->x = controller->analog[analogActionHandle - 1].x;
++            _ret->y = controller->analog[analogActionHandle - 1].y;
++            _ret->bActive = controller->analog[analogActionHandle - 1].active;
++        }
++    }
++    ReleaseSRWLockExclusive( &lock );
++    return _ret;
++}
++
++int32_t __thiscall obelisk_input_GetAnalogActionOrigins( struct w_iface *_this, uint64_t inputHandle,
++                                                         uint64_t actionSetHandle, uint64_t analogActionHandle,
++                                                         uint32_t *originsOut )
++{
++    int32_t ret;
++    AcquireSRWLockShared( &lock );
++    ret = controller_for( inputHandle ) ? origins( actionSetHandle, TRUE, analogActionHandle, originsOut ) : 0;
++    ReleaseSRWLockShared( &lock );
++    return ret;
++}
++
++const char * __thiscall obelisk_input_GetStringForAnalogActionName( struct w_iface *_this, uint64_t eActionHandle )
++{
++    const char *ret = NULL;
++    AcquireSRWLockShared( &lock );
++    if (eActionHandle && eActionHandle <= analog_count) ret = analog_actions[eActionHandle - 1].name;
++    ReleaseSRWLockShared( &lock );
++    return ret;
++}
++
++void __thiscall obelisk_input_StopAnalogActionMomentum( struct w_iface *_this, uint64_t inputHandle, uint64_t eAction )
++{
++}
++
++InputMotionData_t * __thiscall obelisk_input_GetMotionData( struct w_iface *_this, InputMotionData_t *_ret,
++                                                            uint64_t inputHandle )
++{
++    /* XInput has no motion sensors: at rest, facing forward. */
++    memset( _ret, 0, sizeof(*_ret) );
++    _ret->rotQuatW = 1.0f;
++    return _ret;
++}
++
++/* Sets the motors of `handle`'s gamepad until the next call. XInput offers no
++ * trigger motors. */
++static void rumble( uint64_t handle, uint16_t low, uint16_t high )
++{
++    XINPUT_VIBRATION vibration = { low, high };
++    BOOL found;
++
++    AcquireSRWLockShared( &lock );
++    found = controller_for( handle ) != NULL;
++    ReleaseSRWLockShared( &lock );
++    if (found && pXInputSetState) pXInputSetState( handle - HANDLE_BASE, &vibration );
++}
++
++void __thiscall obelisk_input_TriggerVibration( struct w_iface *_this, uint64_t inputHandle, uint16_t usLeftSpeed,
++                                                uint16_t usRightSpeed )
++{
++    TRACE( "%p, %s, %u, %u\n", _this, wine_dbgstr_longlong(inputHandle), usLeftSpeed, usRightSpeed );
++    rumble( inputHandle, usLeftSpeed, usRightSpeed );
++}
++
++void __thiscall obelisk_input_TriggerVibrationExtended( struct w_iface *_this, uint64_t inputHandle,
++                                                        uint16_t usLeftSpeed, uint16_t usRightSpeed,
++                                                        uint16_t usLeftTriggerSpeed, uint16_t usRightTriggerSpeed )
++{
++    TRACE( "%p, %s, %u, %u, %u, %u\n", _this, wine_dbgstr_longlong(inputHandle), usLeftSpeed, usRightSpeed,
++           usLeftTriggerSpeed, usRightTriggerSpeed );
++    rumble( inputHandle, usLeftSpeed, usRightSpeed );
++}
++
++/* Haptic events, LED colours and the Steam Controller's pulses: an Xbox
++ * controller has none of them. */
++void __thiscall obelisk_input_TriggerSimpleHapticEvent( struct w_iface *_this, uint64_t inputHandle,
++                                                        uint32_t eHapticLocation, uint8_t nIntensity, char nGainDB,
++                                                        uint8_t nOtherIntensity, char nOtherGainDB )
++{
++}
++
++void __thiscall obelisk_input_SetLEDColor( struct w_iface *_this, uint64_t inputHandle, uint8_t nColorR,
++                                           uint8_t nColorG, uint8_t nColorB, uint32_t nFlags )
++{
++}
++
++void __thiscall obelisk_input_Legacy_TriggerHapticPulse( struct w_iface *_this, uint64_t inputHandle,
++                                                         uint32_t eTargetPad, uint16_t usDurationMicroSec )
++{
++}
++
++void __thiscall obelisk_input_Legacy_TriggerRepeatedHapticPulse( struct w_iface *_this, uint64_t inputHandle,
++                                                                 uint32_t eTargetPad, uint16_t usDurationMicroSec,
++                                                                 uint16_t usOffMicroSec, uint16_t unRepeat,
++                                                                 uint32_t nFlags )
++{
++}
++
++int8_t __thiscall obelisk_input_ShowBindingPanel( struct w_iface *_this, uint64_t inputHandle )
++{
++    return FALSE;
++}
++
++uint32_t __thiscall obelisk_input_GetInputTypeForHandle( struct w_iface *_this, uint64_t inputHandle )
++{
++    uint32_t ret;
++    AcquireSRWLockShared( &lock );
++    ret = controller_for( inputHandle ) ? INPUT_TYPE_XBOXONE : INPUT_TYPE_UNKNOWN;
++    ReleaseSRWLockShared( &lock );
++    return ret;
++}
++
++uint64_t __thiscall obelisk_input_GetControllerForGamepadIndex( struct w_iface *_this, int32_t nIndex )
++{
++    uint64_t ret = 0;
++    AcquireSRWLockShared( &lock );
++    if (nIndex >= 0 && nIndex < SLOTS && controllers[nIndex].connected) ret = HANDLE_BASE + nIndex;
++    ReleaseSRWLockShared( &lock );
++    return ret;
++}
++
++int32_t __thiscall obelisk_input_GetGamepadIndexForController( struct w_iface *_this, uint64_t ulinputHandle )
++{
++    int32_t ret;
++    AcquireSRWLockShared( &lock );
++    ret = controller_for( ulinputHandle ) ? ulinputHandle - HANDLE_BASE : -1;
++    ReleaseSRWLockShared( &lock );
++    return ret;
++}
++
++uint32_t __thiscall obelisk_input_GetActionOriginFromXboxOrigin( struct w_iface *_this, uint64_t inputHandle,
++                                                                 uint32_t eOrigin )
++{
++    return eOrigin < XBOX_ORIGIN_COUNT ? ORIGIN_XBOXONE_A + eOrigin : ORIGIN_NONE;
++}
++
++int8_t __thiscall obelisk_input_GetDeviceBindingRevision( struct w_iface *_this, uint64_t inputHandle,
++                                                          int32_t *pMajor, int32_t *pMinor )
++{
++    BOOL found;
++    AcquireSRWLockShared( &lock );
++    found = controller_for( inputHandle ) != NULL;
++    ReleaseSRWLockShared( &lock );
++    if (!found) return FALSE;
++    if (pMajor) *pMajor = layout_major;
++    if (pMinor) *pMinor = layout_minor;
++    return TRUE;
++}
++
++uint32_t __thiscall obelisk_input_GetRemotePlaySessionID( struct w_iface *_this, uint64_t inputHandle )
++{
++    return 0;
++}
++
++DEFINE_THISCALL_WRAPPER(obelisk_input_Init, 8)
++DEFINE_THISCALL_WRAPPER(obelisk_input_Shutdown, 4)
++DEFINE_THISCALL_WRAPPER(obelisk_input_SetInputActionManifestFilePath, 8)
++DEFINE_THISCALL_WRAPPER(obelisk_input_RunFrame, 8)
++DEFINE_THISCALL_WRAPPER(obelisk_input_BWaitForData, 12)
++DEFINE_THISCALL_WRAPPER(obelisk_input_BNewDataAvailable, 4)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetConnectedControllers, 8)
++DEFINE_THISCALL_WRAPPER(obelisk_input_EnableActionEventCallbacks, 8)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetActionSetHandle, 8)
++DEFINE_THISCALL_WRAPPER(obelisk_input_ActivateActionSet, 20)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetCurrentActionSet, 12)
++DEFINE_THISCALL_WRAPPER(obelisk_input_ActivateActionSetLayer, 20)
++DEFINE_THISCALL_WRAPPER(obelisk_input_DeactivateActionSetLayer, 20)
++DEFINE_THISCALL_WRAPPER(obelisk_input_DeactivateAllActionSetLayers, 12)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetActiveActionSetLayers, 16)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetDigitalActionHandle, 8)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetDigitalActionData, 24)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetDigitalActionOrigins, 32)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetStringForDigitalActionName, 12)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetAnalogActionHandle, 8)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetAnalogActionData, 24)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetAnalogActionOrigins, 32)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetStringForAnalogActionName, 12)
++DEFINE_THISCALL_WRAPPER(obelisk_input_StopAnalogActionMomentum, 20)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetMotionData, 16)
++DEFINE_THISCALL_WRAPPER(obelisk_input_TriggerVibration, 20)
++DEFINE_THISCALL_WRAPPER(obelisk_input_TriggerVibrationExtended, 28)
++DEFINE_THISCALL_WRAPPER(obelisk_input_TriggerSimpleHapticEvent, 32)
++DEFINE_THISCALL_WRAPPER(obelisk_input_SetLEDColor, 28)
++DEFINE_THISCALL_WRAPPER(obelisk_input_Legacy_TriggerHapticPulse, 20)
++DEFINE_THISCALL_WRAPPER(obelisk_input_Legacy_TriggerRepeatedHapticPulse, 32)
++DEFINE_THISCALL_WRAPPER(obelisk_input_ShowBindingPanel, 12)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetInputTypeForHandle, 12)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetControllerForGamepadIndex, 8)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetGamepadIndexForController, 12)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetActionOriginFromXboxOrigin, 16)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetDeviceBindingRevision, 20)
++DEFINE_THISCALL_WRAPPER(obelisk_input_GetRemotePlaySessionID, 12)
++
++/* SteamInput005 to 007 share these methods' places. Valve's client keeps the
++ * others: glyphs, origin names, TranslateActionOrigin, device callbacks and
++ * DualSense trigger effects. */
++static const struct { unsigned int index; void *method; } methods[] =
++{
++    { 0, THISCALL(obelisk_input_Init) },
++    { 1, THISCALL(obelisk_input_Shutdown) },
++    { 2, THISCALL(obelisk_input_SetInputActionManifestFilePath) },
++    { 3, THISCALL(obelisk_input_RunFrame) },
++    { 4, THISCALL(obelisk_input_BWaitForData) },
++    { 5, THISCALL(obelisk_input_BNewDataAvailable) },
++    { 6, THISCALL(obelisk_input_GetConnectedControllers) },
++    { 8, THISCALL(obelisk_input_EnableActionEventCallbacks) },
++    { 9, THISCALL(obelisk_input_GetActionSetHandle) },
++    { 10, THISCALL(obelisk_input_ActivateActionSet) },
++    { 11, THISCALL(obelisk_input_GetCurrentActionSet) },
++    { 12, THISCALL(obelisk_input_ActivateActionSetLayer) },
++    { 13, THISCALL(obelisk_input_DeactivateActionSetLayer) },
++    { 14, THISCALL(obelisk_input_DeactivateAllActionSetLayers) },
++    { 15, THISCALL(obelisk_input_GetActiveActionSetLayers) },
++    { 16, THISCALL(obelisk_input_GetDigitalActionHandle) },
++    { 17, THISCALL(obelisk_input_GetDigitalActionData) },
++    { 18, THISCALL(obelisk_input_GetDigitalActionOrigins) },
++    { 19, THISCALL(obelisk_input_GetStringForDigitalActionName) },
++    { 20, THISCALL(obelisk_input_GetAnalogActionHandle) },
++    { 21, THISCALL(obelisk_input_GetAnalogActionData) },
++    { 22, THISCALL(obelisk_input_GetAnalogActionOrigins) },
++    { 27, THISCALL(obelisk_input_GetStringForAnalogActionName) },
++    { 28, THISCALL(obelisk_input_StopAnalogActionMomentum) },
++    { 29, THISCALL(obelisk_input_GetMotionData) },
++    { 30, THISCALL(obelisk_input_TriggerVibration) },
++    { 31, THISCALL(obelisk_input_TriggerVibrationExtended) },
++    { 32, THISCALL(obelisk_input_TriggerSimpleHapticEvent) },
++    { 33, THISCALL(obelisk_input_SetLEDColor) },
++    { 34, THISCALL(obelisk_input_Legacy_TriggerHapticPulse) },
++    { 35, THISCALL(obelisk_input_Legacy_TriggerRepeatedHapticPulse) },
++    { 36, THISCALL(obelisk_input_ShowBindingPanel) },
++    { 37, THISCALL(obelisk_input_GetInputTypeForHandle) },
++    { 38, THISCALL(obelisk_input_GetControllerForGamepadIndex) },
++    { 39, THISCALL(obelisk_input_GetGamepadIndexForController) },
++    { 42, THISCALL(obelisk_input_GetActionOriginFromXboxOrigin) },
++    { 44, THISCALL(obelisk_input_GetDeviceBindingRevision) },
++    { 45, THISCALL(obelisk_input_GetRemotePlaySessionID) },
++};
++
++static BOOL wanted(void)
++{
++    char flag[8];
++    DWORD length = GetEnvironmentVariableA( "OBELISK_STEAM_INPUT", flag, sizeof(flag) );
++    return length && length < sizeof(flag) && !strcmp( flag, "1" );
++}
++
++/* SteamInput<version>'s vtable, with this file's methods when the game's
++ * launch asks for them. */
++vtable_ptr *obelisk_steam_input_vtable( vtable_ptr *vtable, unsigned int count, unsigned int version )
++{
++    vtable_ptr *copy, *previous;
++    unsigned int i;
++
++    if (version < 5 || version > 7 || count < 47 || !wanted()) return vtable;
++    if (vtables[version - 5]) return vtables[version - 5];
++    /* The RTTI locator sits before the first method. */
++    if (!(copy = alloc( (count + 1) * sizeof(*copy) ))) return vtable;
++    memcpy( copy, vtable - 1, (count + 1) * sizeof(*copy) );
++    for (i = 0; i < ARRAY_SIZE(methods); i++) copy[1 + methods[i].index] = (vtable_ptr)methods[i].method;
++    previous = InterlockedCompareExchangePointer( (void **)&vtables[version - 5], copy + 1, NULL );
++    if (previous)
++    {
++        HeapFree( GetProcessHeap(), 0, copy );
++        return previous;
++    }
++    TRACE( "SteamInput%03u served from XInput\n", version );
++    return copy + 1;
++}
