@@ -56,11 +56,11 @@
     "sha256": "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489"
   },
   "debian-freetype-dev": {
-    "url": "https://deb.debian.org/debian/pool/main/f/freetype/libfreetype-dev_2.13.3+dfsg-1+deb13u1_amd64.deb",
+    "url": "https://snapshot.debian.org/archive/debian/20260319T144518Z/pool/main/f/freetype/libfreetype-dev_2.13.3+dfsg-1+deb13u1_amd64.deb",
     "sha256": "f58107859d9fa44206e64cf35bdbd4febdec66a33e456ce2e5e3712f01b6c895"
   },
   "debian-gnutls-dev": {
-    "url": "https://deb.debian.org/debian/pool/main/g/gnutls28/libgnutls28-dev_3.8.9-3+deb13u4_amd64.deb",
+    "url": "https://snapshot.debian.org/archive/debian/20260523T031937Z/pool/main/g/gnutls28/libgnutls28-dev_3.8.9-3+deb13u4_amd64.deb",
     "sha256": "f7048cead574f6142449a3b4089b042a42372a6b76d900324156ae97dbeb08ed"
   },
   "debian-gio-dev": {
@@ -80,7 +80,7 @@
     "sha256": "3f5f6f40ff9143d2bcc59377e7d7be7f8edd14723c85d75e6b9c5b0c4320f037"
   },
   "debian-x11proto-dev": {
-    "url": "https://deb.debian.org/debian/pool/main/x/xorgproto/x11proto-dev_2024.1-1_all.deb",
+    "url": "https://snapshot.debian.org/archive/debian/20240418T144637Z/pool/main/x/xorgproto/x11proto-dev_2024.1-1_all.deb",
     "sha256": "6a6764500eb8171d3cd6d793c09902974f8ea87bd20c68d9eac5f1eeaf3fc407"
   },
   "steam-linux": {
