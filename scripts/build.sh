@@ -614,14 +614,20 @@ build_mono() {
 # beside the runtime's DLLs unmodified, and wine-dev.sh and install-dev.sh
 # beside theirs.
 build_d3dmetal() {
-    local archive key
+    local archive key side
     archive="$(fetch d3dmetal)"
-    key="$(field d3dmetal sha256)"
+    key="$(field d3dmetal sha256) nvngx"
     current d3dmetal "$key" && return
     echo "==> D3DMetal"
     rm -rf "$D3DMETAL"
     mkdir -p "$D3DMETAL"
     tar -xJf "$archive" -C "$D3DMETAL" --strip-components 1
+    # A game's NGX loads nvngx.dll, and Wine finds a DLL's unix library by the DLL's name. D3DMetal's NGX is
+    # nvngx-on-metalfx, so both sides are there a second time under the name that is looked for, as they are: the
+    # DLL, and the link to libd3dshared.dylib that is its unix library.
+    for side in x86_64-windows/nvngx-on-metalfx.dll x86_64-unix/nvngx-on-metalfx.so; do
+        cp -P "$D3DMETAL/lib/wine/$side" "$D3DMETAL/lib/wine/${side/-on-metalfx/}"
+    done
     stamp d3dmetal "$key"
 }
 
