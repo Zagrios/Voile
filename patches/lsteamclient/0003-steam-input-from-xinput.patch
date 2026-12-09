@@ -15,13 +15,24 @@ layout.
  	steam_networking_manual.c \
  	steam_matchmaking_manual.c \
  	steamclient_generated.c \
+--- a/steamclient_main.c
++++ b/steamclient_main.c
+@@ -511,6 +511,7 @@
+     if (!load_steamclient()) return 0;
+ 
+     execute_pending_callbacks();
++    obelisk_steam_input_run_frame();
+ 
+ next_event:
+     STEAMCLIENT_CALL( steamclient_Steam_BGetCallback, &params );
 --- a/steamclient_private.h
 +++ b/steamclient_private.h
-@@ -42,6 +42,7 @@
+@@ -42,6 +42,8 @@
  void *alloc_mem_for_iface(size_t size, const char *iface_version);
  void *alloc_vtable(void *vtable, unsigned int method_count, const char *iface_version);
  void *get_unix_buffer( struct u_buffer buf );
 +vtable_ptr *obelisk_steam_input_vtable( vtable_ptr *vtable, unsigned int count, unsigned int version );
++void obelisk_steam_input_run_frame(void);
  
  void init_rtti( char *base );
  
@@ -56,7 +67,7 @@ layout.
  }
 --- /dev/null
 +++ b/steam_input_obelisk.c
-@@ -0,0 +1,1615 @@
+@@ -0,0 +1,1727 @@
 +/*
 + * Steam Input for games that read controllers only through ISteamInput.
 + *
@@ -67,7 +78,8 @@ layout.
 + * and its layout for Xbox controllers: each group a preset activates maps its
 + * inputs' Full_Press bindings to digital actions, and its stick or trigger to
 + * the analog action it names. Glyphs and origin names still come from Valve's
-+ * client.
++ * client. That client sees no controller, so the game gets no device or
++ * configuration callback for these ones.
 + */
 +
 +#include <math.h>
@@ -114,6 +126,8 @@ layout.
 +#define STICK_PRESS 0.5f
 +/* A trigger pulled past this share of its travel clicks. */
 +#define TRIGGER_CLICK 0.9f
++/* And past this one, its soft pull ("edge") presses. A layout's own threshold is not read. */
++#define TRIGGER_EDGE 0.5f
 +
 +/* What one Xbox controller holds, in Steam's names for its parts. */
 +enum source
@@ -237,7 +251,7 @@ layout.
 +};
 +
 +static SRWLOCK lock = SRWLOCK_INIT;
-+static BOOL loaded, explicit_run_frame, changed;
++static BOOL serving, loaded, explicit_run_frame, changed;
 +static WCHAR manifest_override[MAX_PATH];
 +static unsigned int set_count, digital_count, analog_count;
 +static struct action_set sets[MAX_SETS];
@@ -337,6 +351,19 @@ layout.
 +    return (*string = duplicate( start, p - start )) ? TOKEN_STRING : TOKEN_END;
 +}
 +
++static void free_kv( struct kv *node )
++{
++    struct kv *next;
++    for (; node; node = next)
++    {
++        next = node->next;
++        free_kv( node->child );
++        HeapFree( GetProcessHeap(), 0, node->key );
++        HeapFree( GetProcessHeap(), 0, node->value );
++        HeapFree( GetProcessHeap(), 0, node );
++    }
++}
++
 +static struct kv *parse_list( struct parser *parser, unsigned int depth )
 +{
 +    struct kv *head = NULL, **tail = &head, *node;
@@ -346,12 +373,20 @@ layout.
 +    if (depth > 32) return NULL;
 +    while ((token = next_token( parser, &key )) == TOKEN_STRING)
 +    {
-+        if (!(node = alloc( sizeof(*node) ))) break;
++        if (!(node = alloc( sizeof(*node) )))
++        {
++            HeapFree( GetProcessHeap(), 0, key );
++            break;
++        }
 +        node->key = key;
 +        token = next_token( parser, &value );
 +        if (token == TOKEN_OPEN) node->child = parse_list( parser, depth + 1 );
 +        else if (token == TOKEN_STRING) node->value = value;
-+        else break;
++        else
++        {
++            free_kv( node );
++            break;
++        }
 +        *tail = node;
 +        tail = &node->next;
 +    }
@@ -373,7 +408,7 @@ layout.
 +    return node ? node->value : NULL;
 +}
 +
-+/* The file's root section, with its name as key. */
++/* The file's root section, with its name as key. The files hold no other: free_kv frees what follows it too. */
 +static struct kv *read_kv( const WCHAR *path )
 +{
 +    struct parser parser;
@@ -392,12 +427,20 @@ layout.
 +            parser.p = text;
 +            parser.end = text + read;
 +            if (read >= 3 && !memcmp( text, "\xef\xbb\xbf", 3 )) parser.p += 3;
-+            if ((root = alloc( sizeof(*root) ))) root->child = parse_list( &parser, 0 );
++            root = parse_list( &parser, 0 );
 +        }
++        HeapFree( GetProcessHeap(), 0, text );
 +    }
 +    CloseHandle( file );
-+    /* The root section is the file's first key; the files hold no other. */
-+    if (root && root->child) return root->child;
++    return root;
++}
++
++/* The file's root section, if `key` names it. */
++static struct kv *read_kv_named( const WCHAR *path, const char *key )
++{
++    struct kv *root = read_kv( path );
++    if (root && same( root->key, key )) return root;
++    free_kv( root );
 +    return NULL;
 +}
 +
@@ -516,9 +559,11 @@ layout.
 +                 : source == SOURCE_RIGHT_STICK ? BUTTON_RIGHT_STICK_CLICK : BUTTON_NONE;
 +        return BUTTON_NONE;
 +    case SOURCE_LEFT_TRIGGER:
-+        return same( input, "click" ) || same( input, "edge" ) ? BUTTON_LEFT_TRIGGER_CLICK : BUTTON_NONE;
++        if (same( input, "click" )) return BUTTON_LEFT_TRIGGER_CLICK;
++        return same( input, "edge" ) ? BUTTON_LEFT_TRIGGER_PULL : BUTTON_NONE;
 +    case SOURCE_RIGHT_TRIGGER:
-+        return same( input, "click" ) || same( input, "edge" ) ? BUTTON_RIGHT_TRIGGER_CLICK : BUTTON_NONE;
++        if (same( input, "click" )) return BUTTON_RIGHT_TRIGGER_CLICK;
++        return same( input, "edge" ) ? BUTTON_RIGHT_TRIGGER_PULL : BUTTON_NONE;
 +    case SOURCE_SWITCHES:
 +        if (same( input, "button_escape" )) return BUTTON_MENU;
 +        if (same( input, "button_menu" )) return BUTTON_VIEW;
@@ -543,12 +588,18 @@ layout.
 +    }
 +}
 +
++/* `array`, with room for one more of `count` elements of `size`. */
++static void *grow( void *array, unsigned int count, size_t size )
++{
++    if (!array) return alloc( size );
++    return HeapReAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, array, (count + 1) * size );
++}
++
 +static void add_button( struct source_bindings *bindings, enum button button, BOOL analog, int action )
 +{
 +    struct button_binding *grown;
 +    if (button == BUTTON_NONE || action < 0) return;
-+    if (!(grown = alloc( (bindings->button_count + 1) * sizeof(*grown) ))) return;
-+    if (bindings->buttons) memcpy( grown, bindings->buttons, bindings->button_count * sizeof(*grown) );
++    if (!(grown = grow( bindings->buttons, bindings->button_count, sizeof(*grown) ))) return;
 +    grown[bindings->button_count].button = button;
 +    grown[bindings->button_count].analog = analog;
 +    grown[bindings->button_count].action = action;
@@ -560,8 +611,7 @@ layout.
 +{
 +    struct axis_binding *grown;
 +    if (axis == AXIS_NONE || action < 0) return;
-+    if (!(grown = alloc( (bindings->axis_count + 1) * sizeof(*grown) ))) return;
-+    if (bindings->axes) memcpy( grown, bindings->axes, bindings->axis_count * sizeof(*grown) );
++    if (!(grown = grow( bindings->axes, bindings->axis_count, sizeof(*grown) ))) return;
 +    grown[bindings->axis_count].axis = axis;
 +    grown[bindings->axis_count].action = action;
 +    bindings->axes = grown;
@@ -697,8 +747,8 @@ layout.
 +        return read_kv( path );
 +    }
 +    if (!GetModuleFileNameW( NULL, path, MAX_PATH ) || !directory_of( path, directory )) return NULL;
-+    if (join( directory, "steam_input_manifest.vdf", path ) && (manifest = read_kv( path ))
-+        && same( manifest->key, "Action Manifest" ))
++    if (join( directory, "steam_input_manifest.vdf", path )
++        && (manifest = read_kv_named( path, "Action Manifest" )))
 +        return manifest;
 +    if (!join( directory, "*.vdf", path )) return NULL;
 +    if ((search = FindFirstFileW( path, &data )) == INVALID_HANDLE_VALUE) return NULL;
@@ -708,8 +758,7 @@ layout.
 +        if (wcslen( directory ) + wcslen( data.cFileName ) >= MAX_PATH) continue;
 +        wcscpy( path, directory );
 +        wcscat( path, data.cFileName );
-+        if ((manifest = read_kv( path )) && same( manifest->key, "Action Manifest" )) break;
-+        manifest = NULL;
++        if ((manifest = read_kv_named( path, "Action Manifest" ))) break;
 +    } while (FindNextFileW( search, &data ));
 +    FindClose( search );
 +    return manifest;
@@ -733,16 +782,42 @@ layout.
 +        for (entry = configuration->child; entry; entry = entry->next)
 +        {
 +            if (!(name = value( entry, "path" )) || !join( directory, name, path )) continue;
-+            if ((layout = read_kv( path )) && same( layout->key, "controller_mappings" )) return layout;
++            if ((layout = read_kv_named( path, "controller_mappings" ))) return layout;
 +        }
 +    }
 +    return NULL;
 +}
 +
++/* Forgets the actions and bindings read. */
++static void unload(void)
++{
++    unsigned int i, source;
++
++    for (i = 0; i < set_count; i++)
++    {
++        HeapFree( GetProcessHeap(), 0, sets[i].name );
++        for (source = 0; source < SOURCE_COUNT; source++)
++        {
++            HeapFree( GetProcessHeap(), 0, sets[i].sources[source].buttons );
++            HeapFree( GetProcessHeap(), 0, sets[i].sources[source].axes );
++        }
++    }
++    for (i = 0; i < digital_count; i++) HeapFree( GetProcessHeap(), 0, digital_actions[i].name );
++    for (i = 0; i < analog_count; i++) HeapFree( GetProcessHeap(), 0, analog_actions[i].name );
++    memset( sets, 0, sizeof(sets) );
++    memset( digital_actions, 0, sizeof(digital_actions) );
++    memset( analog_actions, 0, sizeof(analog_actions) );
++    set_count = digital_count = analog_count = 0;
++    layout_major = layout_minor = 0;
++    default_set = 1;
++    default_layer_count = 0;
++}
++
 +static void load(void)
 +{
 +    WCHAR manifest_path[MAX_PATH], layout_path[MAX_PATH];
-+    const struct kv *manifest, *layout, *section, *node;
++    struct kv *manifest, *layout;
++    const struct kv *section, *node;
 +    const char *text;
 +
 +    if (loaded) return;
@@ -756,17 +831,22 @@ layout.
 +        for (node = section->child; node; node = node->next) if (node->child) add_set( node, FALSE );
 +    if ((section = find( manifest, "action_layers" )))
 +        for (node = section->child; node; node = node->next) if (node->child) add_set( node, TRUE );
-+    if (!(layout = read_layout( manifest, manifest_path, layout_path )))
++    if ((layout = read_layout( manifest, manifest_path, layout_path )))
++    {
++        bind_presets( layout );
++        if ((text = value( layout, "major_revision" ))) layout_major = strtol( text, NULL, 10 );
++        if ((text = value( layout, "minor_revision" ))) layout_minor = strtol( text, NULL, 10 );
++        TRACE( "Serving XInput gamepads with %s: %u action sets, %u digital and %u analog actions.\n",
++               debugstr_w(layout_path), set_count, digital_count, analog_count );
++    }
++    else
 +    {
 +        WARN( "No layout in %s: no controller.\n", debugstr_w(manifest_path) );
-+        set_count = 0;
-+        return;
++        unload();
 +    }
-+    bind_presets( layout );
-+    if ((text = value( layout, "major_revision" ))) layout_major = strtol( text, NULL, 10 );
-+    if ((text = value( layout, "minor_revision" ))) layout_minor = strtol( text, NULL, 10 );
-+    MESSAGE( "steaminput: serving XInput gamepads with %s: %u action sets, %u digital and %u analog actions\n",
-+             debugstr_w(layout_path), set_count, digital_count, analog_count );
++    /* The sets and actions keep copies of what they need. */
++    free_kv( manifest );
++    free_kv( layout );
 +}
 +
 +static void load_xinput(void)
@@ -834,7 +914,9 @@ layout.
 +    axes[AXIS_DPAD][0] = (float)buttons[BUTTON_DPAD_EAST] - buttons[BUTTON_DPAD_WEST];
 +    axes[AXIS_DPAD][1] = (float)buttons[BUTTON_DPAD_NORTH] - buttons[BUTTON_DPAD_SOUTH];
 +
++    buttons[BUTTON_LEFT_TRIGGER_PULL] = axes[AXIS_LEFT_TRIGGER][0] >= TRIGGER_EDGE;
 +    buttons[BUTTON_LEFT_TRIGGER_CLICK] = axes[AXIS_LEFT_TRIGGER][0] >= TRIGGER_CLICK;
++    buttons[BUTTON_RIGHT_TRIGGER_PULL] = axes[AXIS_RIGHT_TRIGGER][0] >= TRIGGER_EDGE;
 +    buttons[BUTTON_RIGHT_TRIGGER_CLICK] = axes[AXIS_RIGHT_TRIGGER][0] >= TRIGGER_CLICK;
 +    for (side = 0; side < 2; side++)
 +    {
@@ -940,9 +1022,13 @@ layout.
 +        struct controller *controller = &controllers[slot];
 +        if (pXInputGetState( slot, &state ) != ERROR_SUCCESS)
 +        {
-+            if (controller->connected) TRACE( "controller %u disconnected\n", slot );
-+            changed |= controller->connected;
++            if (!controller->connected) continue;
++            TRACE( "controller %u disconnected\n", slot );
++            /* Its actions read as released, and the next frame's events tell so. */
++            memset( controller->digital, 0, sizeof(controller->digital) );
++            memset( controller->analog, 0, sizeof(controller->analog) );
 +            controller->connected = FALSE;
++            changed = TRUE;
 +            continue;
 +        }
 +        if (!controller->connected)
@@ -976,16 +1062,15 @@ layout.
 +    return &controllers[handle - HANDLE_BASE];
 +}
 +
-+/* Room for one event per action of every connected controller, once one changed. */
++/* Room for one event per action of every controller, once one changed. */
 +static SteamInputActionEvent_t *event_room( SteamInputActionEvent_t **events )
 +{
-+    unsigned int slot, connected = 0;
 +    if (*events) return *events;
-+    for (slot = 0; slot < SLOTS; slot++) connected += controllers[slot].connected;
-+    return *events = alloc( connected * (digital_count + analog_count) * sizeof(**events) );
++    return *events = alloc( SLOTS * (digital_count + analog_count) * sizeof(**events) );
 +}
 +
-+/* The events of every change since the last frame. Called with the lock held. */
++/* The events of every change since the last frame, a controller that left
++ * included. Called with the lock held. */
 +static unsigned int collect_events( SteamInputActionEvent_t **events )
 +{
 +    unsigned int slot, i, count = 0;
@@ -996,7 +1081,6 @@ layout.
 +    for (slot = 0; slot < SLOTS; slot++)
 +    {
 +        struct controller *controller = &controllers[slot];
-+        if (!controller->connected) continue;
 +        for (i = 0; i < digital_count; i++)
 +        {
 +            InputDigitalActionData_t data;
@@ -1085,10 +1169,15 @@ layout.
 +
 +int8_t __thiscall obelisk_input_Shutdown( struct w_iface *_this )
 +{
++    XINPUT_VIBRATION still = { 0 };
++    unsigned int slot;
++
 +    TRACE( "%p\n", _this );
 +    AcquireSRWLockExclusive( &lock );
 +    action_callback = NULL;
 +    ReleaseSRWLockExclusive( &lock );
++    /* The motors keep the last speed they were given. */
++    if (pXInputSetState) for (slot = 0; slot < SLOTS; slot++) pXInputSetState( slot, &still );
 +    switch (version_of( _this ))
 +    {
 +    case 5: winISteamInput_SteamInput005_Shutdown( _this ); break;
@@ -1100,11 +1189,25 @@ layout.
 +
 +int8_t __thiscall obelisk_input_SetInputActionManifestFilePath( struct w_iface *_this, const char *path )
 +{
++    WCHAR wpath[MAX_PATH];
++
 +    TRACE( "%p, %s\n", _this, debugstr_a(path) );
-+    if (!path) return FALSE;
++    if (!path || !MultiByteToWideChar( CP_UTF8, 0, path, -1, wpath, MAX_PATH )) return FALSE;
 +    AcquireSRWLockExclusive( &lock );
-+    /* Only before the manifest is read: the actions keep their handles. */
-+    if (!loaded) MultiByteToWideChar( CP_UTF8, 0, path, -1, manifest_override, MAX_PATH );
++    if (wcscmp( wpath, manifest_override ))
++    {
++        wcscpy( manifest_override, wpath );
++        /* Steamworks' samples name the manifest after Init: read it again. The game
++         * asks for the handles of its actions after that. */
++        if (loaded)
++        {
++            unload();
++            loaded = FALSE;
++            load();
++            memset( controllers, 0, sizeof(controllers) );
++            poll();
++        }
++    }
 +    ReleaseSRWLockExclusive( &lock );
 +    return TRUE;
 +}
@@ -1125,6 +1228,24 @@ layout.
 +    count = collect_events( &events );
 +    ReleaseSRWLockExclusive( &lock );
 +    /* Outside the lock: the callback may read actions. */
++    if (events) dispatch_events( events, count );
++}
++
++/* SteamAPI_RunCallbacks runs Steam Input's frame for a game that does not run
++ * it itself: its action events. */
++void obelisk_steam_input_run_frame(void)
++{
++    SteamInputActionEvent_t *events = NULL;
++    unsigned int count = 0;
++
++    if (!serving) return;
++    AcquireSRWLockExclusive( &lock );
++    if (!explicit_run_frame && action_callback)
++    {
++        poll_if_stale();
++        count = collect_events( &events );
++    }
++    ReleaseSRWLockExclusive( &lock );
 +    if (events) dispatch_events( events, count );
 +}
 +
@@ -1180,6 +1301,7 @@ layout.
 +    /* The next frame tells each action's state again. */
 +    for (slot = 0; slot < SLOTS; slot++)
 +    {
++        if (!controllers[slot].connected) continue;
 +        memset( controllers[slot].sent_digital, 0xff, sizeof(controllers[slot].sent_digital) );
 +        memset( controllers[slot].sent_analog, 0xff, sizeof(controllers[slot].sent_analog) );
 +    }
@@ -1599,8 +1721,8 @@ layout.
 +DEFINE_THISCALL_WRAPPER(obelisk_input_GetRemotePlaySessionID, 12)
 +
 +/* SteamInput005 to 007 share these methods' places. Valve's client keeps the
-+ * others: glyphs, origin names, TranslateActionOrigin, device callbacks and
-+ * DualSense trigger effects. */
++ * others: glyphs, origin names, TranslateActionOrigin, EnableDeviceCallbacks
++ * and DualSense trigger effects. */
 +static const struct { unsigned int index; void *method; } methods[] =
 +{
 +    { 0, THISCALL(obelisk_input_Init) },
@@ -1670,5 +1792,6 @@ layout.
 +        return previous;
 +    }
 +    TRACE( "SteamInput%03u served from XInput\n", version );
++    serving = TRUE;
 +    return copy + 1;
 +}
