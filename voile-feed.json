@@ -109,5 +109,16 @@
       "sha256": "e9ede5c94a2723efbbd5e79d882bb05a979e3fa8a6262ed48ad052a7af5f63ef",
       "notes": "CrossOver 26.3.0, Zagrios/voile-wine@20b4f0a3069ecc436ba030179b63f055b89aefbb, ValveSoftware/Proton@5b89db940e0ebe3a137a6009a3589232fe084c09, D3DMetal from Evaluation environment for Windows games 4.0 beta 2. Linux engine: voile-lkd@dea086fe06302a3d25049692bab332a9e1b9a82f, neptune@ac599b49cccd1a761973c214d71dd2b38de4e69a, dxmt@85c51603a49b806af22ac5d8a3c040dc92f993df, debian-root-trixie-20260928.\n**Full Changelog**: https://github.com/Zagrios/Voile/compare/v26.3.0-15...v26.3.0-16"
     }
+  ],
+  "prereleases": [
+    {
+      "version": "v26.3.0-28.beta1",
+      "contract": 1,
+      "published": "2026-12-09",
+      "url": "https://github.com/Zagrios/Voile/releases/download/v26.3.0-28.beta1/voile-v26.3.0-28.beta1.tar.xz",
+      "size": 507333132,
+      "sha256": "b286e6b3ca3901127f8ce85c71ec1486b58b133d29c1f229408d7247b80ec7bc",
+      "notes": "CrossOver 26.3.0, Zagrios/voile-wine@d532071ce42d17229c8ec09b9d71616c98bac6d5, ValveSoftware/Proton@5b89db940e0ebe3a137a6009a3589232fe084c09, D3DMetal from Evaluation environment for Windows games 4.0 beta 2. Linux engine: voile-lkd@a81b1e47fd48013953953e29a4a167db30bdfaea, neptune@f26c40558ff39b8fda96407a1143b0d296cbd8d8, dxmt@93c5f1634a93d1a94b23e302cd156891e57db694, debian-root-trixie-20261109.\n\nAutomatic beta, built from main at 9bcb1c4. Changes since v26.3.0-27:\n\n### Voile\n\n- Serve Steam Input from XInput to the games whose profile asks for it (#9) (704eaca)\n\n### Zagrios/voile-wine\n\n- ntdll: Create plain events in batches, and close them without waiting for the server. (#34) (d532071)\n\n### Zagrios/voile-lkd\n\n- lkd: Take fewer locks and system calls on what a Windows game does most. (#32) (a81b1e4)\n\n### Zagrios/neptune\n\n- neptune: Answer GetType in the guest, and submit to a ring without a lock. (#22) (f26c405)"
+    }
   ]
 }
