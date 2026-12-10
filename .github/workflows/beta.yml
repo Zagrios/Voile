@@ -1,18 +1,32 @@
-# Every two hours, builds a beta of Voile when main, or the main of a
-# submodule, changed since the highest version published, release or beta,
-# beyond the files a build never reads (scripts/beta.sh names them). The beta
+# After each push to main or to a submodule's main, builds a beta of Voile
+# when main, or the main of a submodule, changed since the highest version
+# published, release or beta, beyond the files a build never reads
+# (scripts/beta.sh names them). Each submodule starts this workflow from its
+# own Voile beta workflow, with its name as `pushed`. A beta comes two hours
+# after the previous one at the soonest, and a quarter of an hour after the
+# push, for the commits pushed with it in the other repositories; the Release
+# workflow then builds the mains as they are. GitHub's schedule, which skips
+# most of its slots, only catches what a push did not start. The beta
 # continues the newest beta's revision, else takes the next revision's first
 # number, such as v26.3.0-26.beta1 after v26.3.0-25, and is published at once
 # as a pre-release with the commits since as notes, then offered in the feed:
-# only players who take beta versions in Obelisk get it. A beta whose build failed is built again once
-# something changed. Run it from the Actions tab to check now, or to build
-# again after a failure.
+# only players who take beta versions in Obelisk get it. A beta whose build
+# failed is built again once something changed. Run it from the Actions tab,
+# with `pushed` left empty, to build at once, or to build again after a
+# failure.
 name: Beta
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "17 */2 * * *"
   workflow_dispatch:
+    inputs:
+      pushed:
+        description: Leave empty. A submodule whose main moved names itself here.
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -31,15 +45,32 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: main
           fetch-depth: 0
 
+      # Pushes that come while this run waits queue one run, which finds what
+      # this beta already built.
       - name: Look for changes since the newest release or beta
         id: decide
         env:
           GH_TOKEN: ${{ github.token }}
+          PUSHED: ${{ inputs.pushed }}
         run: |
-          set -o pipefail
-          ./scripts/beta.sh | tee -a "$GITHUB_OUTPUT"
+          set -euo pipefail
+          ./scripts/beta.sh | tee "$RUNNER_TEMP/decision"
+          due="$(sed -n 's/^due=//p' "$RUNNER_TEMP/decision")"
+          wait="$(sed -n 's/^wait=//p' "$RUNNER_TEMP/decision")"
+          if [[ "$due" == true && ( "$GITHUB_EVENT_NAME" == push || -n "$PUSHED" ) ]] && (( wait < 900 )); then
+            wait=900
+          fi
+          if (( wait > 0 )); then
+            echo "Building in $(( (wait + 59) / 60 )) min, from the mains as they are then."
+            sleep "$wait"
+            git fetch --quiet --force --tags origin +refs/heads/main:refs/remotes/origin/main
+            git checkout --quiet --detach origin/main
+            ./scripts/beta.sh | tee "$RUNNER_TEMP/decision"
+          fi
+          cat "$RUNNER_TEMP/decision" >> "$GITHUB_OUTPUT"
 
   build:
     needs: decide

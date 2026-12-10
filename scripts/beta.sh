@@ -1,11 +1,12 @@
 #!/bin/bash
-# Decides Voile's automatic beta, which the Beta workflow builds every two hours: whether main, or the main of a
-# submodule, changed since the highest version published, release or beta, beyond what a build never reads; and the
-# version it takes: the next beta of that beta's revision, else of the next revision, such as v26.3.0-26.beta3 after
-# the release v26.3.0-25 and its betas 1 and 2 (scripts/version.jq says how they order). A beta whose build failed is
-# built again only once something changed, or when the workflow is run by hand ($GITHUB_EVENT_NAME
-# workflow_dispatch). Prints `due`, `version` and `since` (that highest version's tag) as KEY=VALUE lines for
-# $GITHUB_OUTPUT.
+# Decides Voile's automatic beta, which the Beta workflow builds after a push to main or to a submodule's main: whether
+# main, or the main of a submodule, changed since the highest version published, release or beta, beyond what a build
+# never reads; and the version it takes: the next beta of that beta's revision, else of the next revision, such as
+# v26.3.0-26.beta3 after the release v26.3.0-25 and its betas 1 and 2 (scripts/version.jq says how they order). A beta
+# whose build failed is built again only once something changed, or when the workflow is run by hand
+# ($GITHUB_EVENT_NAME workflow_dispatch without $PUSHED, which a submodule's push names itself in). Prints `due`,
+# `version`, `since` (that highest version's tag) and `wait` (the seconds to wait before building, so that players get
+# one beta every two hours at most) as KEY=VALUE lines for $GITHUB_OUTPUT.
 #
 # With --notes SINCE, prints the beta's notes instead: the subject of each commit since the tag SINCE, Voile's own
 # then each submodule's, up to what HEAD pins; the Release workflow writes them once it has moved the submodules.
@@ -120,7 +121,7 @@ any_module_moved() {
         # A comparison GitHub cannot make counts as a move.
         files="$(gh api "repos/$(module_repository "$module")/compare/$old...$new" --jq '.files[].filename')" ||
             return 0
-        grep -qv '\.md$' <<<"$files" && return 0
+        grep -qvE '\.md$|^\.github/' <<<"$files" && return 0
     done
     return 1
 }
@@ -144,6 +145,9 @@ last_failed_build() {
     done <<<"$runs"
 }
 
+by_hand=false
+[[ "${GITHUB_EVENT_NAME:-}" != workflow_dispatch || -n "${PUSHED:-}" ]] || by_hand=true
+
 due=false
 if [[ -n "$(changed_since "$since")" ]] || any_module_moved "$since"; then
     due=true
@@ -152,7 +156,7 @@ fi
 # A beta that failed is not built again on the same code: only a change since that run started, in main or in a
 # submodule's main, or a run started by hand builds again. The failed build committed the submodules it built before
 # building, so a submodule's main moved beyond what main pins now is a change.
-if [[ "$due" == true && "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]]; then
+if [[ "$due" == true && "$by_hand" == false ]]; then
     published="$(jq -r --arg tag "$since" '.[] | select(.tagName == $tag) | .publishedAt' <<<"$releases")"
     failed="$(last_failed_build "$published")"
     if [[ -n "$failed" ]]; then
@@ -164,4 +168,11 @@ if [[ "$due" == true && "${GITHUB_EVENT_NAME:-}" != workflow_dispatch ]]; then
         fi
     fi
 fi
-printf 'due=%s\nversion=%s\nsince=%s\n' "$due" "$version" "$since"
+
+# Two hours after the newest beta was published, if they have not passed yet. A run by hand builds at once.
+wait=0
+if [[ "$due" == true && "$by_hand" == false ]]; then
+    wait="$(jq '[.[] | select((.isDraft | not) and (.tagName | test("\\.beta[0-9]+$"))) | .publishedAt | fromdateiso8601]
+        | max // 0 | 7200 - (now - .) | if . > 0 then floor else 0 end' <<<"$releases")"
+fi
+printf 'due=%s\nversion=%s\nsince=%s\nwait=%s\n' "$due" "$version" "$since" "$wait"
