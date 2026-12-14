@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the runtime and the Linux engine's runtime, then packages them the way a release publishes them:
-# build/release/voile-<version>.tar.xz, with the Linux engine's runtime in its linux folder, and its SHA-256.
+# One Voile archive for all three engines, with the Linux engine in linux/
+# and Mach9 in arm64/, plus the archive's SHA-256.
 set -euo pipefail
 RUNTIME="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$RUNTIME/build"
@@ -41,6 +41,7 @@ done
 
 "$RUNTIME/scripts/build.sh"
 "$RUNTIME/scripts/build-linux.sh"
+"$RUNTIME/scripts/build-mach9.sh"
 
 # The build keeps its debug information for development. Without it, the
 # runtime shrinks from about 1 GB to 400 MB. Mach-O files lose their debug map,
@@ -147,6 +148,7 @@ write_manifest() {
   "dxmt": "$(git -C "$RUNTIME/dxmt" rev-parse HEAD)",
   "llvm": "$(basename "$(field llvm url)" .src.tar.xz | sed 's/^llvm-project-//')",
   "d3dmetal": "$(cat "$WORK/d3dmetal/VERSION")",
+  "mach9": "$(basename "$(dirname "$(field mach9 url)")")",
   "linux": {
     "voile-lkd": "$(plutil -extract voile-lkd raw -o - "$WORK/linux/lkd/VERSION.json")",
     "fex": "$(plutil -extract fex raw -o - "$WORK/linux/lkd/VERSION.json")",
@@ -196,6 +198,7 @@ verify() {
         [[ "$output" == *Windows* ]] ||
             fail "$program did not run through the Linux engine from the archive: $output"
     done
+    "$RUNTIME/scripts/verify-mach9.sh" "$root/$NAME" "$root/arm64-prefix"
     rm -rf "$root"
 }
 
@@ -209,6 +212,9 @@ cp "$WORK/steam-windows/steamclient.dll" "$WORK/steam-windows/steamclient64.dll"
 strip_debug
 add_d3dmetal
 add_linux
+# Its minimum macOS is 27. The older systems checked below run the other
+# engines. Copy Mach9 with its symlinks, licences and signature intact.
+cp -cR "$WORK/mach9/stage" "$PACKAGE/arm64"
 check_weak_imports
 copy_licenses
 write_manifest

@@ -9,6 +9,7 @@ This repository holds the recipe that builds the runtime from its pinned sources
 - [What is inside](#what-is-inside)
 - [Building](#building)
 - [Using a development build](#using-a-development-build)
+- [Wine macOS ARM](#wine-macos-arm)
 - [The Linux engine](#the-linux-engine)
 - [How Obelisk runs a game](#how-obelisk-runs-a-game)
 - [Releases](#releases)
@@ -21,18 +22,18 @@ This repository holds the recipe that builds the runtime from its pinned sources
 
 ## What is inside
 
-Voile has two engines, and one release carries both.
+One release carries all three engines. The two built from voile-wine share the same source tree.
 
-| | macOS engine | Linux engine |
-|---|---|---|
-| **Runs** | Every Windows game by default | Games whose anti-cheat supports Linux, such as Easy Anti-Cheat in Rocket League and ELDEN RING |
-| **Wine** | [voile-wine](https://github.com/Zagrios/voile-wine) built for macOS x86_64, under Rosetta | voile-wine built for Linux x86-64, run by [voile-lkd](https://github.com/Zagrios/voile-lkd) in native arm64 processes, with no virtual machine; its i386 PE modules run 32-bit programs through new WoW64, on the same x86-64 unix side |
-| **Direct3D** | Apple's D3DMetal (11, 12) for 64-bit games, or DXMT (10, 11), which also renders 32-bit games | [Neptune](https://github.com/Zagrios/neptune), rendering with DXMT (11) or D3DMetal (11, 12), for 64-bit games only: its DLLs are 64-bit, so 32-bit programs have no Direct3D yet |
-| **Steam** | Proton's `lsteamclient` and `steam.exe`, with Valve's `steamclient` libraries | The same, with Valve's Linux `steamclient.so` |
-| **Xbox** | voile-wine's `xgameruntime.dll`, the runtime Xbox PC games reach Xbox through | The same |
-| **Built by** | `scripts/build.sh` | `scripts/build-linux.sh` |
+| | macOS engine | Linux engine | Wine macOS ARM |
+|---|---|---| --- |
+| **Runs** | Every Windows game by default | Games whose anti-cheat supports Linux, such as Easy Anti-Cheat in Rocket League and ELDEN RING | Selected per game on macOS 27 or later |
+| **Wine** | [voile-wine](https://github.com/Zagrios/voile-wine) built for macOS x86_64, under Rosetta | voile-wine built for Linux x86-64, run by [voile-lkd](https://github.com/Zagrios/voile-lkd) in native arm64 processes, with no virtual machine; its i386 PE modules run 32-bit programs through new WoW64, on the same x86-64 unix side | [Mach9](https://github.com/athei/mach9) built for macOS arm64, with FEX for x86 code |
+| **Direct3D** | Apple's D3DMetal (11, 12) for 64-bit games, or DXMT (10, 11), which also renders 32-bit games | [Neptune](https://github.com/Zagrios/neptune), rendering with DXMT (11) or D3DMetal (11, 12), for 64-bit games only: its DLLs are 64-bit, so 32-bit programs have no Direct3D yet | DXMT with optional MetalFX upscaling |
+| **Steam** | Proton's `lsteamclient` and `steam.exe`, with Valve's `steamclient` libraries | The same, with Valve's Linux `steamclient.so` | Proton’s ARM64X and i386 bridge with Valve’s Windows libraries |
+| **Xbox** | voile-wine's `xgameruntime.dll`, the runtime Xbox PC games reach Xbox through | The same | Unavailable |
+| **Built by** | `scripts/build.sh` | `scripts/build-linux.sh` | `scripts/build-mach9.sh` |
 
-The macOS engine also ships FreeType and GnuTLS, which backs Windows HTTPS, built for x86_64 beside Wine's unix libraries, and Wine Mono for .NET games. It ships GStreamer too, with the plugins CrossOver ships, so games play their videos and sounds through Media Foundation, DirectShow and WMReader: macOS decodes them with VideoToolbox (H.264, HEVC, MPEG-2) and AudioToolbox (AAC, MP3). Like CrossOver, it has no FFmpeg, so WMV and WMA do not play. Both engines share `obelisk-input`, voile-lkd's gamepad service, which voile-wine's `winebus.sys` reads.
+The macOS engine also ships FreeType and GnuTLS, which backs Windows HTTPS, built for x86_64 beside Wine's unix libraries, and Wine Mono for .NET games. It ships GStreamer too, with the plugins CrossOver ships, so games play their videos and sounds through Media Foundation, DirectShow and WMReader: macOS decodes them with VideoToolbox (H.264, HEVC, MPEG-2) and AudioToolbox (AAC, MP3). Like CrossOver, it has no FFmpeg, so WMV and WMA do not play. The two voile-wine builds share `obelisk-input`, voile-lkd's gamepad service, which voile-wine's `winebus.sys` reads.
 
 ## Building
 
@@ -69,6 +70,18 @@ To launch Windows games from a development build of Obelisk, install the runtime
 ```
 obelisk: engine=wine-macos graphics=d3dmetal ray_tracing=on voile=v26.3.0-15 arguments=-dx11
 ```
+
+## Wine macOS ARM
+
+The experimental third engine is [Mach9](https://github.com/athei/mach9). On macOS 27 or later its Wine runs natively and FEX translates the Windows program's x86 code. Obelisk offers DXMT, MetalFX upscaling and a frame cap. Xbox games use the other engines for their `xgameruntime.dll`.
+
+Run `./scripts/build.sh`, then `./scripts/build-mach9.sh`. The latter reuses llvm-mingw and the same patched Proton sources, and checks both Mach9 downloads against the SHA-256 values in `sources.json`. Update `mach9` and `mach9-dev` together. Only the runtime goes into the release. The SDK supplies the tools, headers and import libraries used to build the bridge.
+
+A release or `./scripts/install-dev.sh` puts `build/mach9/stage` in `arm64/` beside `linux/`. Preserve these paths when copying a release.
+
+- `wine.app` is Mach9's signed bundle. Keep its `bin`, `lib` and `share` links and launch through `arm64/bin/wine`. The licences and sources remain in `arm64/share/licenses/`.
+- `bridge/` holds Proton's `steam.exe` and `lsteamclient.dll` for ARM64X and i386, and `aarch64-unix/lsteamclient.so`. Obelisk sets `WINEDLLPATH` to this folder and copies the Windows files into a Steam game's prefix.
+- `steam` links to the release's `../steam` for Valve's Windows libraries.
 
 ## The Linux engine
 
@@ -119,9 +132,9 @@ D3DMETAL_FRAMEWORK_PATH="$RUNTIME/../lib/external/D3DMetal.framework"
 
 ## How Obelisk runs a game
 
-Each Windows installation gets its own prefix in Obelisk's `<library>/Prefixes`, named after the installation folder. Obelisk creates it on the first launch and copies Valve's `steamclient.dll` and `steamclient64.dll` into `C:\Program Files (x86)\Steam`.
+Each Windows installation has a prefix per engine under `<library>/Prefixes`. Mach9 prefixes start with `arm64-`. Obelisk creates it on the first launch and copies Valve's `steamclient.dll` and `steamclient64.dll` into `C:\Program Files (x86)\Steam`.
 
-The game starts behind Proton's `steam.exe`, and lsteamclient connects it to Obelisk's Steam host. The prefix's user folders stay inside it instead of linking to the Mac home, and Steam Auto-Cloud maps its Windows roots, such as `%WinAppDataLocalLow%`, into the prefix's `crossover` profile. Files a game writes through the SDK's RemoteStorage never enter the prefix: lsteamclient hands them to the macOS Steam engine, whose storage Obelisk syncs as for a macOS game.
+A Steam game starts behind Proton's `steam.exe`, and lsteamclient connects it to Obelisk's Steam host. The prefix's user folders stay inside it instead of linking to the Mac home, and Steam Auto-Cloud maps its Windows roots, such as `%WinAppDataLocalLow%`, into the prefix's `crossover` profile. Files a game writes through the SDK's RemoteStorage never enter the prefix: lsteamclient hands them to the macOS Steam engine, whose storage Obelisk syncs as for a macOS game.
 
 Obelisk's Steam host runs Valve's client without its controller service, so Steam Input finds no controller there. A game profile can set `OBELISK_STEAM_INPUT=1`: lsteamclient then serves XInput's gamepads through SteamInput005 to 007 as Xbox controllers, with the actions of the game's action manifest and its Xbox layout, and rumble back through XInput (`patches/lsteamclient/0003-steam-input-from-xinput.patch`). With the variable set and no manifest, Steam Input reports no controller.
 
@@ -137,13 +150,14 @@ brew install xz                      # package.sh compresses with it, on every c
 ./scripts/publish.sh v26.3.0-1       # the GitHub release, tagged on the packaged commit
 ```
 
-`package.sh` refuses uncommitted changes, builds both engines, and drops the debug information, which takes the runtime from about 1 GB to 400 MB. Before it finishes, it extracts the archive and runs the 64-bit and 32-bit `cmd.exe` in a new prefix with each engine. A Linux-engine run fails if it lasts more than 10 minutes or ends on a signal, even when `cmd.exe` printed its version. The archive holds one folder with:
+`package.sh` refuses uncommitted changes, builds all three engines on macOS 27 and strips the two voile-wine builds. It extracts the archive and runs the 64-bit and 32-bit `cmd.exe` with both voile-wine builds. On Mach9 it verifies the signature and loads the Steam bridge from 64-bit and 32-bit test programs in a fresh prefix. A Linux-engine run fails if it lasts more than 10 minutes or ends on a signal, even when `cmd.exe` printed its version. The archive holds one folder with:
 
 - the runtime, with Valve's steamclient libraries in `steam/` and Wine Mono in `share/wine/mono`,
 - the graphics backends: D3DMetal's DLLs in `lib/d3dmetal` and its framework in `lib/external`, laid in after stripping so they stay unmodified, with Apple's notices in `licenses/d3dmetal`, and DXMT's in `lib/dxmt`,
 - the Linux engine in `linux/`, with its licenses in `licenses/linux`,
-- the licenses of everything it ships, in `licenses/`,
-- `runtime.json`, which names its contract with Obelisk, its CrossOver version, its voile, voile-wine, Proton and DXMT commits, and in `linux` the Linux engine's parts.
+- Mach9 in `arm64/`, including its own licences,
+- the other components’ licences in `licenses/`,
+- `runtime.json`, which names its contract with Obelisk, its CrossOver and Mach9 versions, its voile, voile-wine, Proton and DXMT commits, and in `linux` the Linux engine's parts.
 
 A `-dev` suffix, such as `v26.3.0-13-dev`, packages a local build to try before a release; `publish.sh` refuses it. `publish.sh` needs the packaged commit pushed. It creates the tag when it is missing and refuses one on another commit. With `--draft`, the release stays a draft, and GitHub creates the tag when it is published.
 
@@ -231,7 +245,8 @@ Everything in this repository is licensed under the GNU General Public License v
 |---|---|
 | [Obelisk](https://github.com/Zagrios/obelisk) | The Mac app: Steam, Epic Games and GOG libraries, downloads and launches |
 | **Voile** | The Windows runtime Obelisk installs |
-| [voile-wine](https://github.com/Zagrios/voile-wine) | The Wine inside Voile, for both engines |
+| [voile-wine](https://github.com/Zagrios/voile-wine) | The Wine for Rosetta and Linux |
+| [Mach9](https://github.com/athei/mach9) | The signed ARM64 Wine and its SDK |
 | [voile-lkd](https://github.com/Zagrios/voile-lkd) | The Linux engine: x86-64 Linux programs in native macOS processes |
 | [Neptune](https://github.com/Zagrios/neptune) | Direct3D for the Linux engine |
 | [FEX](https://github.com/Zagrios/FEX) | FEX-Emu with its macOS port, which voile-lkd translates x86-64 code with |

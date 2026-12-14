@@ -1,5 +1,5 @@
 # Builds a complete Voile release from a clean checkout of main and drafts it
-# on GitHub: the runtime archive, with the Linux engine in its linux folder, and
+# on GitHub: the runtime archive, with Linux in linux/ and Mach9 in arm64/, and
 # its SHA-256. Each submodule first moves to the latest commit of its main, and
 # that move is committed to main, so the release's commit names what it built.
 # Run it from the Actions tab with the version. Publish the draft by hand once

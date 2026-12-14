@@ -28,3 +28,8 @@ if [[ -x "$WORK/linux/stage/wine/bin/wine" && -x "$WORK/linux/stage/engine/fexda
     cp -cR "$WORK/linux/stage" "$DESTINATION/linux"
     echo "Linux engine runtime installed in $DESTINATION/linux"
 fi
+
+if [[ -x "$WORK/mach9/stage/bin/wine" ]]; then
+    cp -cR "$WORK/mach9/stage" "$DESTINATION/arm64"
+    echo "Mach9 runtime installed in $DESTINATION/arm64"
+fi
