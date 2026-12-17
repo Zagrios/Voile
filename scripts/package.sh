@@ -61,9 +61,17 @@ strip_debug() {
 # its unix libraries link to libd3dshared.dylib, which strip would follow. Its
 # DLLs go in lib/d3dmetal, beside Wine's own, as DXMT's go in lib/dxmt: Obelisk
 # puts the folder of a game's graphics backend first in Wine's DLL search.
+#
+# D3DMetal has no d3d10core, and lib/dxmt comes after it for 32-bit programs,
+# so a 64-bit program found DXMT's. That one imports D3D11CoreCreateDevice,
+# which D3DMetal's d3d11 lacks, and Wine stopped the program, as it stopped
+# Rockstar's games. Wine's own d3d10core goes beside D3DMetal's DLLs, as in
+# CrossOver: it asks D3DMetal's dxgi, which refuses Direct3D 10 with an error
+# the program can handle.
 add_d3dmetal() {
     ditto "$WORK/d3dmetal/lib/external" "$PACKAGE/lib/external"
     ditto "$WORK/d3dmetal/lib/wine" "$PACKAGE/lib/d3dmetal"
+    cp "$PACKAGE/lib/wine/x86_64-windows/d3d10core.dll" "$PACKAGE/lib/d3dmetal/x86_64-windows/"
 }
 
 # The Linux engine's runtime: the engine, the render servers with DXMT and

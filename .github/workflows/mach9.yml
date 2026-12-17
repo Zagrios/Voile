@@ -1,0 +1,54 @@
+name: Check for Mach9 updates
+
+on:
+  schedule:
+    - cron: "43 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: mach9-update
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - name: Propose the signed runtime and matching SDK together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(gh api repos/athei/mach9/releases/latest | python3 .github/scripts/mach9.py)"
+          if [[ -z "$tag" ]]; then
+            echo "Mach9 is up to date."
+            exit 0
+          fi
+          branch="updates/mach9-$tag"
+          # Respect closed proposals and any edits made during review.
+          if [[ -n "$(gh pr list --base main --head "$branch" --state all --json number --jq '.[].number')" ]]; then
+            echo "Already proposed $tag."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add sources.json
+          git commit -m "Update Mach9 and its SDK to $tag"
+          if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then
+            # A previous run may have pushed the branch but failed to open the PR.
+            git fetch --no-tags origin "refs/heads/$branch"
+            git diff --exit-code HEAD FETCH_HEAD
+          else
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          gh pr create --draft --base main --head "$branch" \
+            --title "Update Mach9 and its SDK to $tag" \
+            --body "Review the [Mach9 release](https://github.com/athei/mach9/releases/tag/$tag), check macOS requirements and test the Steam bridge in both architectures before merging."

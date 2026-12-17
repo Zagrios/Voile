@@ -112,6 +112,24 @@
   ],
   "prereleases": [
     {
+      "version": "v26.3.0-28.beta4",
+      "contract": 1,
+      "published": "2026-12-16",
+      "url": "https://github.com/Zagrios/Voile/releases/download/v26.3.0-28.beta4/voile-v26.3.0-28.beta4.tar.xz",
+      "size": 507490916,
+      "sha256": "4ef4b3d7445ca63d73f4097935e099b62e8c9d30c065894217e912de18f78d5e",
+      "notes": "CrossOver 26.3.0, Zagrios/voile-wine@06f6554c1e575f958b9e441ef7bc8875e1506db9, ValveSoftware/Proton@5b89db940e0ebe3a137a6009a3589232fe084c09, D3DMetal from Evaluation environment for Windows games 4.0 beta 2. Linux engine: voile-lkd@ab14bb1747f6f3bfa0bf326430c42c9e58e7a0b9, neptune@852de356ba34320c82798f6a2d1a1719bf8286ef, dxmt@d4002d6f9ca7e0b0f88c8b8eb7ab9de62a0a2f81, debian-root-trixie-20261109.\n\nAutomatic beta, built from main at b92e6b7. Changes since v26.3.0-28.beta3:\n\n### Voile\n\n- Update both engines to keep the pointer aligned with the game on scaled displays (b92e6b7)\n\n### Zagrios/voile-wine\n\n- winemac: Keep the cursor inside its clip rectangle on Retina displays. (06f6554)\n\n### Zagrios/voile-lkd\n\n- wsd: Keep clicks and cursor warps aligned with the game on scaled displays. (ab14bb1)"
+    },
+    {
+      "version": "v26.3.0-28.beta3",
+      "contract": 1,
+      "published": "2026-12-16",
+      "url": "https://github.com/Zagrios/Voile/releases/download/v26.3.0-28.beta3/voile-v26.3.0-28.beta3.tar.xz",
+      "size": 507525228,
+      "sha256": "b041d36110df8cec9dec5c4841dbb839194cda8b9cf05076361299b945765a64",
+      "notes": "CrossOver 26.3.0, Zagrios/voile-wine@00d6dfb647333a178cb156133dee6b5f28f7c7dc, ValveSoftware/Proton@5b89db940e0ebe3a137a6009a3589232fe084c09, D3DMetal from Evaluation environment for Windows games 4.0 beta 2. Linux engine: voile-lkd@624ffd0c4408c4718d76d899db7d699e57d6386d, neptune@852de356ba34320c82798f6a2d1a1719bf8286ef, dxmt@d4002d6f9ca7e0b0f88c8b8eb7ab9de62a0a2f81, debian-root-trixie-20261109.\n\nAutomatic beta, built from main at a8e722d. Changes since v26.3.0-28.beta2:\n\n### Voile\n\n- Put Wine's d3d10core beside D3DMetal's DLLs, so Direct3D 10 no longer stops a game (9a09169)\n\n### Zagrios/voile-wine\n\n- ci: Start Voile's Beta workflow when main moves. (00d6dfb)\n\n### Zagrios/voile-lkd\n\n- ci: Start Voile's Beta workflow when main moves. (624ffd0)\n\n### Zagrios/neptune\n\n- ci: Start Voile's Beta workflow when main moves. (852de35)"
+    },
+    {
       "version": "v26.3.0-28.beta2",
       "contract": 1,
       "published": "2026-12-10",

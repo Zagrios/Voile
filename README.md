@@ -77,6 +77,8 @@ The experimental third engine is [Mach9](https://github.com/athei/mach9). On mac
 
 Run `./scripts/build.sh`, then `./scripts/build-mach9.sh`. The latter reuses llvm-mingw and the same patched Proton sources, and checks both Mach9 downloads against the SHA-256 values in `sources.json`. Update `mach9` and `mach9-dev` together. Only the runtime goes into the release. The SDK supplies the tools, headers and import libraries used to build the bridge.
 
+The **Check for Mach9 updates** workflow runs daily and on demand. It opens a draft pull request for each new stable release with both archive checksums. Review and test it before merging. Closing the pull request skips that version.
+
 A release or `./scripts/install-dev.sh` puts `build/mach9/stage` in `arm64/` beside `linux/`. Preserve these paths when copying a release.
 
 - `wine.app` is Mach9's signed bundle. Keep its `bin`, `lib` and `share` links and launch through `arm64/bin/wine`. The licences and sources remain in `arm64/share/licenses/`.
@@ -207,14 +209,14 @@ The macOS engine has two backends for Direct3D 10 to 12, each in its own folder 
 
 | Folder | Backend | Renders |
 |---|---|---|
-| `lib/d3dmetal` | Apple's D3DMetal (`x86_64-windows`, `x86_64-unix`), with its framework in `lib/external` | Direct3D 11 and 12, 64-bit programs only |
+| `lib/d3dmetal` | Apple's D3DMetal (`x86_64-windows`, `x86_64-unix`), with its framework in `lib/external`, and Wine's own 64-bit `d3d10core.dll` | Direct3D 11 and 12, 64-bit programs only |
 | `lib/dxmt` | DXMT (`i386-windows`, `x86_64-windows`, and `x86_64-unix/winemetal.so` for both) | Direct3D 10 and 11, 32- and 64-bit programs |
 
 Without either, a game gets Wine's own wined3d, which stops at Direct3D 11's feature level 10_1 on macOS. dxgi is one per process, so a game has one backend: on DXMT it has no Direct3D 12.
 
 voile-wine searches the folders `WINEDLLPATH_PREPEND` names, in order, before its own `lib/wine`, as CrossOver puts a bottle's backend ahead of Wine's DLLs. Obelisk names the backend a game's launch settings pick:
 
-- D3DMetal: `lib/d3dmetal:lib/dxmt`. 64-bit programs find D3DMetal's DLLs; 32-bit ones, which D3DMetal has none for, find DXMT's.
+- D3DMetal: `lib/d3dmetal:lib/dxmt`. 64-bit programs find D3DMetal's DLLs; 32-bit ones, which D3DMetal has none for, find DXMT's. D3DMetal has no `d3d10core.dll`, and DXMT's asks d3d11 for `D3D11CoreCreateDevice`, which D3DMetal's lacks: Wine's own sits in `lib/d3dmetal`, so 64-bit programs never find DXMT's, and D3DMetal refuses their Direct3D 10 devices with an error instead.
 - DXMT: `lib/dxmt`.
 
 Wine loads one of these DLLs only through its placeholder in the prefix, the file `wineboot` copies into `system32` and `syswow64` for each DLL of the folders it searches. Obelisk runs `wineboot` with every backend's folder, and updates a prefix once when its runtime brings a new backend. Obelisk also sets:
