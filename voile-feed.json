@@ -112,6 +112,15 @@
   ],
   "prereleases": [
     {
+      "version": "v26.3.0-28.beta5",
+      "contract": 1,
+      "published": "2026-12-17",
+      "url": "https://github.com/Zagrios/Voile/releases/download/v26.3.0-28.beta5/voile-v26.3.0-28.beta5.tar.xz",
+      "size": 605155656,
+      "sha256": "156579b86083b39950e05fee2ace435ee9f611cefca716afdaf164a3340cde1a",
+      "notes": "CrossOver 26.3.0, Zagrios/voile-wine@06f6554c1e575f958b9e441ef7bc8875e1506db9, ValveSoftware/Proton@5b89db940e0ebe3a137a6009a3589232fe084c09, D3DMetal from Evaluation environment for Windows games 4.0 beta 2. Linux engine: voile-lkd@ab14bb1747f6f3bfa0bf326430c42c9e58e7a0b9, neptune@852de356ba34320c82798f6a2d1a1719bf8286ef, dxmt@d4002d6f9ca7e0b0f88c8b8eb7ab9de62a0a2f81, debian-root-trixie-20261109.\n\nAutomatic beta, built from main at 029d542. Changes since v26.3.0-28.beta4:\n\n### Voile\n\n- Update the Mach9 runtime and Steam bridge SDK to 0.8.1 (ce2f0a4)\n- Ship Mach9 in Voile and build its Steam bridge for ARM64X and i386 (e2b1765)"
+    },
+    {
       "version": "v26.3.0-28.beta4",
       "contract": 1,
       "published": "2026-12-16",
