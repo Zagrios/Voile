@@ -8,12 +8,12 @@
     "sha256": "52e5f5a7b131021d0c39a37a38fa380a1da7885cd04bd61afd0cd4ecfb8bc1f3"
   },
   "mach9": {
-    "url": "https://github.com/athei/mach9/releases/download/v0.8.0/wine-v0.8.0-macos-arm64.tar.xz",
-    "sha256": "59ad449a083849a3e08cd6211b73f41812b4a6764be35bd067bdaab1c39b440c"
+    "url": "https://github.com/athei/mach9/releases/download/v0.8.1/wine-v0.8.1-macos-arm64.tar.xz",
+    "sha256": "8919bf14223fe977c82be975122d651f3c5d4e9508d28d2f9ad1a7598b933a25"
   },
   "mach9-dev": {
-    "url": "https://github.com/athei/mach9/releases/download/v0.8.0/wine-v0.8.0-macos-arm64-dev.tar.xz",
-    "sha256": "90c6e9c377e35bc6611439724280b7fa0336a4fdaac0f405d951447ba1652dd2"
+    "url": "https://github.com/athei/mach9/releases/download/v0.8.1/wine-v0.8.1-macos-arm64-dev.tar.xz",
+    "sha256": "7f54d2cf4fe665c07b5ed93a7cbeb1057517bff7c07b75627af0eda7bb4140a9"
   },
   "proton": {
     "url": "https://github.com/ValveSoftware/Proton/archive/5b89db940e0ebe3a137a6009a3589232fe084c09.tar.gz",
