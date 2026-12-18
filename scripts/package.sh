@@ -184,6 +184,7 @@ verify() {
         [[ "$output" == *Windows* ]] || fail "$program did not run from the archive: $output"
     done
     env "$prefix" "$root/$NAME/bin/wineserver" -w
+    "$RUNTIME/tests/process-rules.sh" "$root/$NAME"
     # The first run creates the prefix, and wineboot's Wow64Install pass runs 32-bit code in it. The 32-bit cmd
     # runs Wine's i386 modules in a 64-bit process (new WoW64), which needs the engine to serve WoW64's int $0x80
     # set_thread_area and its mov to %fs in 64-bit code. If wineboot hangs, cmd still prints its version after
@@ -219,6 +220,7 @@ mkdir "$PACKAGE/steam"
 cp "$WORK/steam-windows/steamclient.dll" "$WORK/steam-windows/steamclient64.dll" "$PACKAGE/steam/"
 strip_debug
 add_d3dmetal
+"$RUNTIME/scripts/build-process-support.sh" "$PACKAGE"
 add_linux
 # Its minimum macOS is 27. The older systems checked below run the other
 # engines. Copy Mach9 with its symlinks, licences and signature intact.

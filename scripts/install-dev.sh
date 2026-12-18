@@ -14,6 +14,7 @@ fi
 rm -rf "$DESTINATION"
 mkdir -p "$(dirname "$DESTINATION")"
 cp -cR "$WORK/stage" "$DESTINATION"
+"$WORK/../scripts/build-process-support.sh" "$DESTINATION"
 if [[ -f "$WORK/d3dmetal/VERSION" ]]; then
     ditto "$WORK/d3dmetal/lib/external" "$DESTINATION/lib/external"
     ditto "$WORK/d3dmetal/lib/wine" "$DESTINATION/lib/d3dmetal"

@@ -230,6 +230,7 @@ DLSS runs on MetalFX through D3DMetal's `nvngx-on-metalfx`, which the package al
 
 ## Tests
 
+- `tests/process-rules.sh <runtime>` uses an isolated prefix to check renderer selection, argument defaults, the bundled Direct3D 12 core and the Epic launcher handoff. A process keeps its explicit `-key=value` when a profile suggests a different value. Its children select their own rules by executable path.
 - `tests/d3d11-smoke.c` presents 120 frames and prints the adapter and feature level it got. wined3d stops at 10_1; D3DMetal reports "AMD Compatibility Mode" at 11_0, and DXMT the Mac's GPU at 11_0, built 32-bit as well as 64-bit.
 - `tests/d3d12-features.c` prints what a Direct3D 12 game learns before it picks its features: the adapter and its vendor and device ids, the ray tracing tier, and whether DLSS answers through `nvngx.dll`, found as NVIDIA's loader finds it.
 - `tests/mf-video-smoke.c` plays a movie through Media Foundation's source reader, as games do, and prints the formats it found and what it decoded. Given the colour of the movie's first frame, it also checks the pixels.
