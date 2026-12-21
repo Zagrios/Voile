@@ -11,9 +11,10 @@ extracted without running any maintainer script, merged `/usr`, relative symlink
 - `lock-media.json`: GStreamer's base, good and ugly plugins, gst-libav and the video parsers of plugins-bad, with what
   they need beyond the other locks (62 packages, 38 MB to download, 92 MiB in the root). voile-wine's winegstreamer
   plays games' videos and sounds with them: gst-libav decodes H.264, AAC, WMV, WMA and the like with the root's
-  FFmpeg, h264parse cuts H.264 into the frames it decodes, asfdemux opens WMV and WMA files. Only
-  `libgstvideoparsersbad.so` is taken from plugins-bad, without its dependencies, and libsoup is left out, with the
-  systemd, dbus, PAM and base-files (`/etc/os-release`) it would bring.
+  FFmpeg, h264parse cuts H.264 into the frames it decodes, asfdemux opens WMV and WMA files. Only the needed video/streaming plugins (`libgstvideoparsersbad.so`, HLS, MPEG-TS, RTMP/RTMP2, SRT,
+  `audiobuffersplit`, AV1, HEVC) are taken from plugins-bad, along with `libsoup-3.0.so.0*` and `glib-networking`'s
+  `libgiognutls.so` (for HTTPS/TLS using the root's GnuTLS and `ca-certificates.crt`), without their heavy
+  dependencies so systemd, dbus, PAM and base-files (`/etc/os-release`) stay out of the root.
 - `prepare-sysroot.py`: the extractor. `replay` extracts every `lock*.json` from pinned URLs and SHA-256 values into
   `rootfs`, which then holds the published root, and makes what maintainer scripts would: ca-certificates' bundle
   (its certificates in name order, a blank line between them), the links of libblas3's and liblapack3's alternatives,
