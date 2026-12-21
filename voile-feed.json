@@ -118,5 +118,16 @@
       "sha256": "e9ede5c94a2723efbbd5e79d882bb05a979e3fa8a6262ed48ad052a7af5f63ef",
       "notes": "CrossOver 26.3.0, Zagrios/voile-wine@20b4f0a3069ecc436ba030179b63f055b89aefbb, ValveSoftware/Proton@5b89db940e0ebe3a137a6009a3589232fe084c09, D3DMetal from Evaluation environment for Windows games 4.0 beta 2. Linux engine: voile-lkd@dea086fe06302a3d25049692bab332a9e1b9a82f, neptune@ac599b49cccd1a761973c214d71dd2b38de4e69a, dxmt@85c51603a49b806af22ac5d8a3c040dc92f993df, debian-root-trixie-20260928.\n**Full Changelog**: https://github.com/Zagrios/Voile/compare/v26.3.0-15...v26.3.0-16"
     }
+  ],
+  "prereleases": [
+    {
+      "version": "v26.3.0-29.beta1",
+      "contract": 1,
+      "published": "2026-12-21",
+      "url": "https://github.com/Zagrios/Voile/releases/download/v26.3.0-29.beta1/voile-v26.3.0-29.beta1.tar.xz",
+      "size": 605071492,
+      "sha256": "49000246e3c9c29ea9b4d1ee7d633cf12bd9e3abd5a1341b31c0901d36602430",
+      "notes": "CrossOver 26.3.0, Zagrios/voile-wine@fdb9acc3a621d48c7460d6ea87060f72b0012487, ValveSoftware/Proton@5b89db940e0ebe3a137a6009a3589232fe084c09, D3DMetal from Evaluation environment for Windows games 4.0 beta 2. Linux engine: voile-lkd@ab14bb1747f6f3bfa0bf326430c42c9e58e7a0b9, neptune@852de356ba34320c82798f6a2d1a1719bf8286ef, dxmt@d4002d6f9ca7e0b0f88c8b8eb7ab9de62a0a2f81, debian-root-trixie-20261109.\n\nAutomatic beta, built from main at add9f09. Changes since v26.3.0-28:\n\n### Zagrios/voile-wine\n\n- winemac: Accept WGL_CONTEXT_OPENGL_NO_ERROR_ARB in wglCreateContextAttribsARB. (#35) (fdb9acc)"
+    }
   ]
 }
