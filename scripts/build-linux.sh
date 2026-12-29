@@ -512,4 +512,5 @@ build_sysroot
 build_wine
 build_steam
 build_stage
+touch "$STAGE/eos-overlay-v1"
 echo "Linux engine runtime: $STAGE"

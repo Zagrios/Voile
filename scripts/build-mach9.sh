@@ -38,4 +38,5 @@ PATH="$MACH9/sdk/wine/bin:$MINGW:$PATH" make -s -C "$MACH9/obj" -f "$RUNTIME/scr
 ln -s ../steam "$wine/steam"
 rm -rf "$STAGE"
 mv "$wine" "$STAGE"
+touch "$STAGE/eos-overlay-v1"
 echo "Mach9 runtime: $STAGE"

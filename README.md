@@ -158,6 +158,7 @@ brew install xz                      # package.sh compresses with it, on every c
 - the graphics backends: D3DMetal's DLLs in `lib/d3dmetal` and its framework in `lib/external`, laid in after stripping so they stay unmodified, with Apple's notices in `licenses/d3dmetal`, and DXMT's in `lib/dxmt`,
 - the Linux engine in `linux/`, with its licenses in `licenses/linux`,
 - Mach9 in `arm64/`, including its own licences,
+- an empty `eos-overlay-v1` file in each engine's directory (the root, `linux/` and `arm64/`) indicating support for Epic's optional social overlay,
 - the other components’ licences in `licenses/`,
 - `runtime.json`, which names its contract with Obelisk, its CrossOver and Mach9 versions, its voile, voile-wine, Proton and DXMT commits, and in `linux` the Linux engine's parts.
 

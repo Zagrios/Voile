@@ -624,5 +624,6 @@ build_steam
 build_steam_windows
 build_mono
 build_d3dmetal
+touch "$STAGE/eos-overlay-v1"
 touch "$WORK/stamps"
 echo "Wine runtime: $STAGE"
