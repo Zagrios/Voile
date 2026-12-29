@@ -121,6 +121,15 @@
   ],
   "prereleases": [
     {
+      "version": "v26.3.0-29.beta2",
+      "contract": 1,
+      "published": "2026-12-29",
+      "url": "https://github.com/Zagrios/Voile/releases/download/v26.3.0-29.beta2/voile-v26.3.0-29.beta2.tar.xz",
+      "size": 605157348,
+      "sha256": "6c145c9ff3ddfbeee2a39b45532ad9477173b3a8e8484f647a7b3b32de28a499",
+      "notes": "CrossOver 26.3.0, Zagrios/voile-wine@35c9bb332fc299335d6cb3d551096b831c48848d, ValveSoftware/Proton@5b89db940e0ebe3a137a6009a3589232fe084c09, D3DMetal from Evaluation environment for Windows games 4.0 beta 2. Linux engine: voile-lkd@44a589cadcc783cbbeb66e929f9bbbad3ad3adf0, neptune@17da695fa814c14e78874fb47b1497ab1a9a43d1, dxmt@e72883437251eda589dffc15208b43637513227c, debian-root-trixie-20261109.\n\nAutomatic beta, built from main at 0260741. Changes since v26.3.0-29.beta1:\n\n### Voile\n\n- Advertise Epic overlay support in all three engines (0260741)\n\n### Zagrios/voile-wine\n\n- ntdll: Apply per-process command line defaults on Linux x86-64. (35c9bb3)\n\n### Zagrios/voile-lkd\n\n- wsd: Keep background clients from replacing the game's Dock icon. (44a589c)\n\n### Zagrios/neptune\n\n- neptune: let overlays find the game's Present and keep their swapchain data (9f68b80)\n- Merge pull request #3 from Zard-Studios/swapchain-through-dxgi (e829869)\n- neptune: Load DXGI once and preserve swap chain creation errors. (ffb1516)\n- neptune: Open shared D3D11 textures on the requesting device. (17da695)\n\n### Zagrios/dxmt\n\n- d3d11: Finish initializing shared textures before another device opens them (e728834)"
+    },
+    {
       "version": "v26.3.0-29.beta1",
       "contract": 1,
       "published": "2026-12-21",
