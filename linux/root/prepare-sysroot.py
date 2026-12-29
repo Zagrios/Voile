@@ -24,17 +24,39 @@ CACHE = BASE / "packages"
 INDEX = BASE / "Packages-amd64.xz"
 ORIGIN = "https://deb.debian.org/debian/"
 INDEX_URL = ORIGIN + "dists/trixie/main/binary-amd64/Packages.xz"
-# GStreamer's demuxers, converters and decodebin (base, good), its ASF demuxer (ugly) and gst-libav, which decodes
-# H.264, AAC, WMV, WMA and the like with FFmpeg: the elements winegstreamer builds games' videos from.
+# GStreamer's demuxers, converters and decodebin (base, good), its ASF demuxer (ugly), gst-libav (FFmpeg decoders),
+# plugins-bad's shared libraries, and libsqlite3 (direct runtime dependency of libsoup-3.0): the elements winegstreamer
+# builds games' videos and livestreams from.
 MEDIA_SEEDS = ["gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-plugins-ugly",
-               "gstreamer1.0-libav", "libgstreamer-plugins-bad1.0-0"]
-# Packages media takes only these files of (and their copyright), without what they depend on: plugins-bad's video
-# parsers, whose h264parse winegstreamer puts before avdec_h264 to cut what a game sends into whole frames. Their
-# library comes with libgstreamer-plugins-bad1.0-0; the whole of plugins-bad would bring 114 more packages.
-MEDIA_FILES = {"gstreamer1.0-plugins-bad": ["usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstvideoparsersbad.so"]}
-# Left out with what only it brings in: libsoup, for plugins-good's HTTP sources, which Media Foundation never uses,
-# pulls in systemd, dbus, PAM and base-files, whose /etc/os-release EAC and steamclient would read.
-MEDIA_EXCLUDED = {"libsoup-3.0-0"}
+               "gstreamer1.0-libav", "libgstreamer-plugins-bad1.0-0", "libsqlite3-0"]
+# Packages media takes only these files of (and their copyright), without what they depend on:
+# - plugins-bad's video parsers (h264parse) plus HLS, MPEG-TS, RTMP/RTMP2, SRT, audiobuffersplit, AV1 and HEVC plugins
+#   (all of whose shared library dependencies are already provided by libgstreamer-plugins-bad1.0-0 and gst-libav; the
+#   whole of plugins-bad would bring 114 more packages).
+# - libsoup-3.0-0 (HTTP/HTTPS source for souphttpsrc) and glib-networking's GnuTLS GIO module (HTTPS/TLS using the
+#   root's existing GnuTLS and ca-certificates.crt), extracted surgically so libsoup does not pull in systemd, dbus,
+#   PAM or base-files (whose /etc/os-release EAC and steamclient would read).
+MEDIA_FILES = {
+    "gstreamer1.0-plugins-bad": [
+        "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstvideoparsersbad.so",
+        "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgsthls.so",
+        "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstmpegtsdemux.so",
+        "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstrtmp2.so",
+        "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstrtmp.so",
+        "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstsrt.so",
+        "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstaudiobuffersplit.so",
+        "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstaom.so",
+        "usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstde265.so",
+    ],
+    "libsoup-3.0-0": [
+        "usr/lib/x86_64-linux-gnu/libsoup-3.0.so.0",
+        "usr/lib/x86_64-linux-gnu/libsoup-3.0.so.0.7.4",
+    ],
+    "glib-networking": [
+        "usr/lib/x86_64-linux-gnu/gio/modules/libgiognutls.so",
+    ],
+}
+MEDIA_EXCLUDED = set()
 
 
 def digest(path):
